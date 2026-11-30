@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { ChessEngine } from "../src/chess/engine";
+import { ChessResultAdapter } from "../src/adapters/ChessResultAdapter";
 
 describe("ChessEngine", () => {
   const players = [
@@ -300,5 +301,128 @@ describe('Chess repetition across snapshots', () => {
     const before = engine.persistenceState();
     expect(engine.apply({ type: 'move', from: 'e2', to: 'e5' }, 0).ok).toBe(false);
     expect(engine.persistenceState()).toEqual(before);
+  });
+});
+
+describe("ChessEngine clock, timeout, delay, and adapter invariants", () => {
+  const players = [
+    { seat: 0, userId: "p0", id: "p0", name: "White" },
+    { seat: 1, userId: "p1", id: "p1", name: "Black" },
+  ];
+
+  it("updates internal engine state and clears deadline when handleTimeout('turn') flags a player", () => {
+    let now = 2_000_000;
+    const engine = new ChessEngine(players, undefined, {
+      timeControl: { baseSeconds: 5, incrementSeconds: 0, delaySeconds: 0 },
+      now: () => now,
+    });
+    expect(engine.currentClockDeadline).toBe(2_005_000);
+
+    now += 6_000;
+    const res = engine.handleTimeout("turn", 0);
+    expect(res.ok).toBe(true);
+    expect(res.finished).toBe(true);
+    expect(engine.finished).toBe(true);
+    expect(engine.state.finished).toBe(true);
+    expect(engine.state.endReason).toBe("flag");
+    expect(engine.state.winnerSeats).toEqual([1]);
+    expect(engine.currentClockDeadline).toBeNull();
+    expect(engine.state.clocks?.[0].startedAtMs).toBeNull();
+    expect(engine.state.clocks?.[1].startedAtMs).toBeNull();
+    // Subsequent moves or timeouts must be rejected
+    expect(engine.apply({ type: "move", from: "e2", to: "e4" }, 0).ok).toBe(false);
+    expect(engine.handleTimeout("match").ok).toBe(false);
+  });
+
+  it("rejects handleTimeout('match') while paused", () => {
+    const engine = new ChessEngine(players, undefined, {
+      timeControl: { baseSeconds: 300, incrementSeconds: 0, delaySeconds: 0 },
+    });
+    engine.pauseClocks();
+    const res = engine.handleTimeout("match");
+    expect(res.ok).toBe(false);
+    expect(engine.finished).toBe(false);
+  });
+
+  it("preserves active delay window across serialize() calls", () => {
+    let now = 10_000;
+    const engine = new ChessEngine(players, undefined, {
+      timeControl: { baseSeconds: 60, incrementSeconds: 0, delaySeconds: 5 },
+      now: () => now,
+    });
+
+    // White's turn starts at 10_000; white moves at 11_000 -> Black gets 5s delay (startedAtMs = 16_000)
+    now = 11_000;
+    expect(engine.apply({ type: "move", from: "e2", to: "e4" }, 0).ok).toBe(true);
+    expect(engine.state.clocks?.[1].startedAtMs).toBe(16_000);
+
+    // Serialize at 13_000 (still inside the 5s delay window): startedAtMs must remain 16_000, not collapse to 13_000
+    now = 13_000;
+    const snap = engine.serialize();
+    expect(snap.clocks?.[1].remainingMs).toBe(60_000);
+    expect(snap.clocks?.[1].startedAtMs).toBe(16_000);
+  });
+
+  it("stops all clocks on checkmate, resignation, and agreed draw", () => {
+    let now = 50_000;
+    const tc = { baseSeconds: 300, incrementSeconds: 0, delaySeconds: 0 };
+
+    // Checkmate (Fool's Mate)
+    const mateEngine = new ChessEngine(players, undefined, { timeControl: tc, now: () => now });
+    mateEngine.apply({ type: "move", from: "f2", to: "f3" }, 0);
+    mateEngine.apply({ type: "move", from: "e7", to: "e5" }, 1);
+    mateEngine.apply({ type: "move", from: "g2", to: "g4" }, 0);
+    mateEngine.apply({ type: "move", from: "d8", to: "h4" }, 1);
+    expect(mateEngine.state.finished).toBe(true);
+    expect(mateEngine.state.clocks?.[0].startedAtMs).toBeNull();
+    expect(mateEngine.state.clocks?.[1].startedAtMs).toBeNull();
+    expect(mateEngine.currentClockDeadline).toBeNull();
+
+    // Resignation
+    const resignEngine = new ChessEngine(players, undefined, { timeControl: tc, now: () => now });
+    resignEngine.apply({ type: "resign" }, 0);
+    expect(resignEngine.state.clocks?.[0].startedAtMs).toBeNull();
+    expect(resignEngine.state.clocks?.[1].startedAtMs).toBeNull();
+    expect(resignEngine.currentClockDeadline).toBeNull();
+
+    // Draw accept
+    const drawEngine = new ChessEngine(players, undefined, { timeControl: tc, now: () => now });
+    drawEngine.apply({ type: "draw-offer" }, 0);
+    drawEngine.apply({ type: "draw-accept" }, 1);
+    expect(drawEngine.state.clocks?.[0].startedAtMs).toBeNull();
+    expect(drawEngine.state.clocks?.[1].startedAtMs).toBeNull();
+    expect(drawEngine.currentClockDeadline).toBeNull();
+  });
+
+  it("does not mutate FEN or history when flagging on move after clock expiry", () => {
+    let now = 100_000;
+    const engine = new ChessEngine(players, undefined, {
+      timeControl: { baseSeconds: 2, incrementSeconds: 0, delaySeconds: 0 },
+      now: () => now,
+    });
+    const initialFen = engine.state.fen;
+
+    now += 5_000;
+    const res = engine.apply({ type: "move", from: "e2", to: "e4" }, 0);
+    expect(res.ok).toBe(true);
+    expect(res.finished).toBe(true);
+    expect(res.state.endReason).toBe("flag");
+    expect(res.state.fen).toBe(initialFen);
+    expect(res.state.history).toEqual([]);
+    expect(res.state.winnerSeats).toEqual([1]);
+  });
+
+  it("ChessResultAdapter resolves material score by seat regardless of players array order", () => {
+    const adapter = new ChessResultAdapter();
+    // White has a queen (9), Black has only king (0)
+    const state = {
+      fen: "4k3/8/8/8/8/8/8/4K2Q w - - 0 1",
+      players: [
+        { userId: "p1", seat: 1, color: "b" },
+        { userId: "p0", seat: 0, color: "w" },
+      ],
+    };
+    expect(adapter.getCurrentScore(state as any, 0)).toBe(9);
+    expect(adapter.getCurrentScore(state as any, 1)).toBe(0);
   });
 });

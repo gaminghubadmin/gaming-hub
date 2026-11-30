@@ -15,6 +15,8 @@ interface ChessPhaserGameProps {
   names?: string[];
   onBack: () => void;
   onReplay: () => void;
+  onSceneReady?: () => void;
+  onGameOver?: (isOver: boolean) => void;
 }
 
 export const ChessPhaserGame: React.FC<ChessPhaserGameProps> = ({
@@ -27,13 +29,18 @@ export const ChessPhaserGame: React.FC<ChessPhaserGameProps> = ({
   names = [],
   onBack,
   onReplay,
+  onSceneReady,
+  onGameOver,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const gameRef = useRef<Phaser.Game | null>(null);
   const [gameInstance, setGameInstance] = React.useState<Phaser.Game | null>(null);
 
-  // Parent renders create new arrays; only changed contents reset the scene.
-  const namesKey = JSON.stringify(names);
+  const namesKey = React.useMemo(() => JSON.stringify(names), [names]);
+  const propsRef = useRef({ mode, level, theme, online, players, seat, names, onSceneReady, onGameOver });
+  propsRef.current = { mode, level, theme, online, players, seat, names, onSceneReady, onGameOver };
 
+  // 1. Lifecycle effect: create/destroy Phaser only when core game mode/config changes
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -49,25 +56,42 @@ export const ChessPhaserGame: React.FC<ChessPhaserGameProps> = ({
         autoCenter: Phaser.Scale.CENTER_BOTH,
       },
       scene: [ChessScene],
-      physics: { default: "arcade" },
     };
 
     const game = new Phaser.Game(config);
+    gameRef.current = game;
     setGameInstance(game);
 
-    game.registry.set("mode",    mode);
-    game.registry.set("aiLevel", level);
-    game.registry.set("theme",   theme);
-    game.registry.set("online",  online);
-    game.registry.set("players", players);
-    game.registry.set("seat",    seat);
-    game.registry.set("names",   JSON.parse(namesKey));
+    game.registry.set("mode",    propsRef.current.mode);
+    game.registry.set("aiLevel", propsRef.current.level);
+    game.registry.set("theme",   propsRef.current.theme);
+    game.registry.set("online",  propsRef.current.online);
+    game.registry.set("players", propsRef.current.players);
+    game.registry.set("seat",    propsRef.current.seat);
+    game.registry.set("names",   propsRef.current.names);
+    game.registry.set("onSceneReady", () => propsRef.current.onSceneReady?.());
+    game.registry.set("onGameOver", (isOver: boolean) => propsRef.current.onGameOver?.(isOver));
 
     return () => {
       game.destroy(true);
+      gameRef.current = null;
       setGameInstance(null);
     };
-  }, [mode, level, theme, online, players, seat, namesKey]);
+  }, [mode, level, theme, online]);
+
+  // 2. Dynamic room prop sync without tearing down Phaser
+  useEffect(() => {
+    const game = gameRef.current;
+    if (!game) return;
+    game.registry.set("players", players);
+    game.registry.set("seat", seat);
+    game.registry.set("names", names);
+
+    const scene = game.scene.getScene("ChessScene") as ChessScene | undefined;
+    if (scene && scene.scene.isActive() && typeof scene.syncRoomProps === "function") {
+      scene.syncRoomProps({ seat, names });
+    }
+  }, [players, seat, namesKey]);
 
   useEffect(() => {
     const handleResize = () => {

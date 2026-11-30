@@ -3,9 +3,12 @@ export const ChessEvents = {
   MOVE_MADE:        "chess:move-made",
   PIECE_SELECTED:   "chess:piece-selected",
   SQUARE_CLICKED:   "chess:square-clicked",
-  PROMOTION_NEEDED: "chess:promotion-needed",
-  PROMOTION_CHOSEN: "chess:promotion-chosen",
-  HISTORY_UPDATED:  "chess:history-updated",
+  PROMOTION_NEEDED:    "chess:promotion-needed",
+  PROMOTION_CHOSEN:    "chess:promotion-chosen",
+  PROMOTION_CANCELLED: "chess:promotion-cancelled",
+  HISTORY_UPDATED:     "chess:history-updated",
+  FEN_UPDATED:         "chess:fen-updated",
+  RESIGN_REQUESTED:    "chess:resign-requested",
 
   // Game End Status
   CHECK:            "chess:check",

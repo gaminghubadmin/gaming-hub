@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import { GameWrapper } from "../../components/GameWrapper";
 import { ChessPhaserGame } from "./ChessPhaserGame";
 import { useMultiplayerStore } from "../../store/multiplayerStore";
@@ -15,31 +15,46 @@ export const ChessGame: React.FC<ChessGameProps> = ({ mode: initialMode, stake, 
   const room = useMultiplayerStore((s) => s.room);
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const isSpectator = useMultiplayerStore((s) => s.isSpectator);
+  const storeWinner = useMultiplayerStore((s) => s.winner);
 
   const [isPlaying, setIsPlaying] = useState(isMultiplayer);
   const [playMode, setPlayMode] = useState<"ai" | "pvp">(isMultiplayer ? "pvp" : "ai");
   const [aiLevel, setAiLevel] = useState<number>(2); // 1, 2, 3
   const [theme, setTheme] = useState<"classic" | "wood" | "cyber">("classic");
+  const [sceneReady, setSceneReady] = useState(false);
+  const [localGameOver, setLocalGameOver] = useState(false);
+
+  const handleSceneReady = useCallback(() => setSceneReady(true), []);
+  const handleGameOver = useCallback((isOver: boolean) => setLocalGameOver(isOver), []);
 
   const participants = room?.players ?? [];
   const seat = isMultiplayer ? (isSpectator ? null : mySeat) : null;
-  const names = isMultiplayer
-    ? [...participants]
-        .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
-        .map((p) => p.displayName)
-    : [];
+  const namesKey = isMultiplayer
+    ? participants.map((p) => `${p.seat ?? 0}:${p.displayName}`).sort().join("|")
+    : "";
+  const names = useMemo(() => {
+    if (!isMultiplayer) return [];
+    return [...participants]
+      .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
+      .map((p) => p.displayName);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMultiplayer, namesKey]);
+
+  const isGameOver = localGameOver || (isMultiplayer && Boolean(storeWinner));
 
   const startGame = () => {
+    setLocalGameOver(false);
     setIsPlaying(true);
   };
 
   const resetGame = () => {
+    setLocalGameOver(false);
     setIsPlaying(false);
   };
 
   const handleReplay = () => {
     if (isMultiplayer) {
-      void useMultiplayerStore.getState().rematch();
+      void useMultiplayerStore.getState().requestRematch();
     } else {
       resetGame();
     }
@@ -47,7 +62,16 @@ export const ChessGame: React.FC<ChessGameProps> = ({ mode: initialMode, stake, 
 
   if (isPlaying) {
     return (
-      <GameWrapper title="Chess Master" gameId="chess" mode={initialMode} stake={stake} onBack={onBack} isFullscreen>
+      <GameWrapper
+        title="Chess Master"
+        gameId="chess"
+        mode={initialMode}
+        stake={stake}
+        onBack={onBack}
+        isFullscreen
+        isGameOver={isGameOver}
+        readyForMultiplayer={sceneReady}
+      >
         <div
           className={
             isMultiplayer
@@ -65,6 +89,8 @@ export const ChessGame: React.FC<ChessGameProps> = ({ mode: initialMode, stake, 
             names={names}
             onBack={onBack}
             onReplay={handleReplay}
+            onSceneReady={handleSceneReady}
+            onGameOver={handleGameOver}
           />
           
           {!isMultiplayer && (

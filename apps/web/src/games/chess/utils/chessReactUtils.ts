@@ -3,7 +3,7 @@ import type { ChessTimeControlConfig } from "@gaming-hub/shared";
 
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
-/** Formats milliseconds into "MM:SS" or "MM:SS:ms". */
+/** Formats milliseconds into "MM:SS" or "H:MM:SS". */
 export function formatClock(ms: number): string {
   if (ms < 0) return "0:00";
   const s = Math.floor(ms / 1000);
@@ -13,7 +13,7 @@ export function formatClock(ms: number): string {
   if (m >= 60) {
     const h = Math.floor(m / 60);
     const min = m % 60;
-    return `${String(min).padStart(2, "0")}:${secStr}`;
+    return `${h}:${String(min).padStart(2, "0")}:${secStr}`;
   }
   return `${m}:${secStr}`;
 }

@@ -58,7 +58,10 @@ export class ChessResultAdapter implements IGameResultAdapter {
     const fen = s.fen || s.chessState?.fen;
     if (fen) {
       const mat = evaluateMaterial(fen);
-      const isWhite = seat === 0 || s.players?.[seat]?.color === "w";
+      const entry = Array.isArray(s.players)
+        ? s.players.find((p: any) => p?.seat === seat)
+        : null;
+      const isWhite = entry ? entry.color === "w" : seat === 0;
       return isWhite ? mat.white : mat.black;
     }
     return 0;

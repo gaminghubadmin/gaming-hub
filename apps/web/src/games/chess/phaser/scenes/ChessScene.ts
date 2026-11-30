@@ -102,6 +102,26 @@ export default class ChessScene extends Phaser.Scene {
         }
       }
     });
+
+    const onSceneReady = this.registry.get("onSceneReady");
+    if (typeof onSceneReady === "function") onSceneReady();
+  }
+
+  public toggleAudioMute(): boolean {
+    const muted = this.audio ? this.audio.toggleMute() : !this.sound.mute;
+    this.sound.mute = muted;
+    return muted;
+  }
+
+  public isAudioMuted(): boolean {
+    return this.audio ? this.audio.isMuted() : this.sound.mute;
+  }
+
+  public syncRoomProps(props: { seat: number | null; names: string[] }): void {
+    if (this.multiplayerDriver) {
+      this.multiplayerDriver.setMySeat(props.seat);
+      this.multiplayerDriver.setNames(props.names);
+    }
   }
 }
 export { ChessScene };

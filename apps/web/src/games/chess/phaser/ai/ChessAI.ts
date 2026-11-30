@@ -1,4 +1,4 @@
-import type { Chess, Square } from "chess.js";
+import type { Chess } from "chess.js";
 
 // Simplified piece-square values for positional weights
 const PAWN_VALS = [
@@ -70,49 +70,85 @@ const KING_VALS_MIDDLE = [
 const VALUE_MAP = { p: 10, r: 50, n: 30, b: 30, q: 90, k: 9000 };
 
 export class ChessAI {
+  private deadlineMs = Infinity;
+  private aborted = false;
+
   /**
-   * Find the best move for the active turn player.
-   * depth: 1 (easy), 2 (medium), 3 (hard)
+   * Find the best move for the active turn player using iterative-deepening
+   * alpha-beta search with a strict time budget so the main UI thread never freezes.
+   * level: 1 (easy), 2 (medium), 3 (hard)
    */
-  findBestMove(chess: Chess, level: number): string | null {
+  findBestMove(chess: Chess, level: number, maxTimeMs?: number): string | null {
     const moves = chess.moves({ verbose: true });
     if (moves.length === 0) return null;
+    if (moves.length === 1) return moves[0]!.san;
 
     if (level === 1) {
-      // Easy: Random move
       const randomMove = moves[Math.floor(Math.random() * moves.length)];
       return randomMove ? randomMove.san : null;
     }
 
-    // Medium/Hard: Minimax search
-    // Increase depth to make AI smarter (was previously 2 or 3, which is too shallow)
-    const depth = level === 2 ? 3 : (level === 3 ? 4 : 3);
-    let bestMove = moves[0]!;
-    let bestVal = chess.turn() === "w" ? -Infinity : Infinity;
-    let alpha = -Infinity;
-    let beta = Infinity;
+    // Order root moves (captures & promotions first) for dramatically faster alpha-beta pruning
+    moves.sort((a, b) => {
+      const scoreA = (a.captured ? 10 : 0) + (a.promotion ? 5 : 0);
+      const scoreB = (b.captured ? 10 : 0) + (b.promotion ? 5 : 0);
+      return scoreB - scoreA;
+    });
 
-    for (const move of moves) {
-      chess.move(move);
-      const val = this.minimax(chess, depth - 1, alpha, beta, chess.turn() === "w");
-      chess.undo();
+    const maxDepth = level === 2 ? 3 : 4;
+    const budgetMs = maxTimeMs ?? (level === 2 ? 250 : 500);
+    this.deadlineMs = Date.now() + budgetMs;
 
-      if (chess.turn() === "w") {
-        if (val > bestVal) {
-          bestVal = val;
-          bestMove = move;
+    let bestOverall = moves[0]!;
+    const isWhite = chess.turn() === "w";
+
+    for (let depth = 1; depth <= maxDepth; depth++) {
+      this.aborted = false;
+      let depthBest = moves[0]!;
+      let bestVal = isWhite ? -Infinity : Infinity;
+      let alpha = -Infinity;
+      let beta = Infinity;
+
+      for (const move of moves) {
+        if (Date.now() > this.deadlineMs) {
+          this.aborted = true;
+          break;
         }
-        alpha = Math.max(alpha, bestVal);
+        chess.move(move);
+        const val = this.minimax(chess, depth - 1, alpha, beta, !isWhite);
+        chess.undo();
+
+        if (this.aborted) break;
+
+        if (isWhite) {
+          if (val > bestVal) {
+            bestVal = val;
+            depthBest = move;
+          }
+          alpha = Math.max(alpha, bestVal);
+        } else {
+          if (val < bestVal) {
+            bestVal = val;
+            depthBest = move;
+          }
+          beta = Math.min(beta, bestVal);
+        }
+      }
+
+      if (!this.aborted) {
+        bestOverall = depthBest;
+        // Promote previous iteration's best move to the front for next depth
+        const idx = moves.indexOf(depthBest);
+        if (idx > 0) {
+          moves.splice(idx, 1);
+          moves.unshift(depthBest);
+        }
       } else {
-        if (val < bestVal) {
-          bestVal = val;
-          bestMove = move;
-        }
-        beta = Math.min(beta, bestVal);
+        break;
       }
     }
 
-    return bestMove.san;
+    return bestOverall.san;
   }
 
   private minimax(
@@ -120,15 +156,18 @@ export class ChessAI {
     depth: number,
     alpha: number,
     beta: number,
-    isMaximizing: boolean
+    isMaximizing: boolean,
   ): number {
+    if (Date.now() > this.deadlineMs) {
+      this.aborted = true;
+      return 0;
+    }
+
     if (chess.isGameOver()) {
       if (chess.isCheckmate()) {
-        // If it's White's turn and they are in checkmate, White lost.
-        // Add depth to prefer faster mates and delay getting mated.
         return chess.turn() === "w" ? -9999 - depth : 9999 + depth;
       }
-      return 0; // Draw
+      return 0;
     }
 
     if (depth === 0) {
@@ -136,8 +175,7 @@ export class ChessAI {
     }
 
     const moves = chess.moves({ verbose: true });
-    
-    // Move Ordering: Evaluate captures and promotions first to maximize pruning
+
     moves.sort((a, b) => {
       const scoreA = (a.captured ? 10 : 0) + (a.promotion ? 5 : 0);
       const scoreB = (b.captured ? 10 : 0) + (b.promotion ? 5 : 0);
@@ -150,9 +188,10 @@ export class ChessAI {
         chess.move(move);
         const score = this.minimax(chess, depth - 1, alpha, beta, false);
         chess.undo();
+        if (this.aborted) return 0;
         maxEval = Math.max(maxEval, score);
         alpha = Math.max(alpha, score);
-        if (beta <= alpha) break; // Pruning
+        if (beta <= alpha) break;
       }
       return maxEval;
     } else {
@@ -161,9 +200,10 @@ export class ChessAI {
         chess.move(move);
         const score = this.minimax(chess, depth - 1, alpha, beta, true);
         chess.undo();
+        if (this.aborted) return 0;
         minEval = Math.min(minEval, score);
         beta = Math.min(beta, score);
-        if (beta <= alpha) break; // Pruning
+        if (beta <= alpha) break;
       }
       return minEval;
     }

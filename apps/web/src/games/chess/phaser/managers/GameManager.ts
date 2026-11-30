@@ -7,9 +7,7 @@ import type BoardManager from "./BoardManager";
 import type PieceManager from "./PieceManager";
 import type HUDManager from "./HUDManager";
 import type AudioManager from "../../../snake-ladder/phaser/managers/AudioManager";
-import type { LudoHistoryEntry } from "../../../ludo/phaser/managers/GameManager";
 import { ChessAI } from "../ai/ChessAI";
-import type ChessMultiplayerDriver from "./ChessMultiplayerDriver";
 
 export default class GameManager {
   private scene: Phaser.Scene;
@@ -18,11 +16,12 @@ export default class GameManager {
   private hud: HUDManager;
   private audio: AudioManager;
   private settings: ChessSettings;
-  private driver?: ChessMultiplayerDriver;
 
   private chessEngine!: Chess;
   private activePieceSquare: string | null = null;
   private isProcessingMove = false;
+  private destroyed = false;
+  private liveEngine: Chess | null = null;
 
   constructor(
     scene: Phaser.Scene,
@@ -30,7 +29,7 @@ export default class GameManager {
     pieceManager: PieceManager,
     hud: HUDManager,
     audio: AudioManager,
-    settings: ChessSettings
+    settings: ChessSettings,
   ) {
     this.scene = scene;
     this.board = board;
@@ -40,37 +39,45 @@ export default class GameManager {
     this.settings = settings;
   }
 
-  setDriver(driver: ChessMultiplayerDriver): void {
-    this.driver = driver;
-  }
-
   init(): void {
     this.chessEngine = new Chess();
     this.activePieceSquare = null;
     this.isProcessingMove = false;
+    this.destroyed = false;
 
-    // Listen to events
-    this.scene.events.off(ChessEvents.PIECE_SELECTED);
-    this.scene.events.off(ChessEvents.MOVE_MADE);
-    this.scene.events.off(ChessEvents.PROMOTION_CHOSEN);
-    this.scene.events.off(ChessEvents.SQUARE_CLICKED);
-    this.scene.events.off(ChessEvents.REPLAY_FEN);
-    this.scene.events.off(ChessEvents.REPLAY_EXIT);
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(false);
 
+    this.detachEvents();
     this.scene.events.on(ChessEvents.PIECE_SELECTED, this.onPieceSelected, this);
     this.scene.events.on(ChessEvents.MOVE_MADE, this.onMoveMade, this);
     this.scene.events.on(ChessEvents.PROMOTION_CHOSEN, this.onPromotionChosen, this);
+    this.scene.events.on(ChessEvents.PROMOTION_CANCELLED, this.onPromotionCancelled, this);
     this.scene.events.on(ChessEvents.SQUARE_CLICKED, this.onSquareClicked, this);
     this.scene.events.on(ChessEvents.REPLAY_FEN, this.handleReplayFen, this);
     this.scene.events.on(ChessEvents.REPLAY_EXIT, this.handleReplayExit, this);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.destroyed = true;
+      this.detachEvents();
+    });
 
     this.syncBoardState();
+  }
+
+  private detachEvents(): void {
+    this.scene.events.off(ChessEvents.PIECE_SELECTED, this.onPieceSelected, this);
+    this.scene.events.off(ChessEvents.MOVE_MADE, this.onMoveMade, this);
+    this.scene.events.off(ChessEvents.PROMOTION_CHOSEN, this.onPromotionChosen, this);
+    this.scene.events.off(ChessEvents.PROMOTION_CANCELLED, this.onPromotionCancelled, this);
+    this.scene.events.off(ChessEvents.SQUARE_CLICKED, this.onSquareClicked, this);
+    this.scene.events.off(ChessEvents.REPLAY_FEN, this.handleReplayFen, this);
+    this.scene.events.off(ChessEvents.REPLAY_EXIT, this.handleReplayExit, this);
   }
 
   // ─── Event handlers ─────────────────────────────────────────────────────────
 
   private onPieceSelected(square: string): void {
-    if (this.isProcessingMove || this.chessEngine.isGameOver()) return;
+    if (this.isProcessingMove || this.destroyed || this.chessEngine.isGameOver()) return;
 
     const piece = this.chessEngine.get(square as any);
     if (!piece || piece.color !== this.chessEngine.turn()) {
@@ -82,21 +89,21 @@ export default class GameManager {
     }
 
     this.activePieceSquare = square;
+    this.board.clearOverlay();
+    if (this.chessEngine.inCheck()) this.highlightKingInCheck();
     this.board.highlightSquare(square);
 
-    // Calculate legal move destination squares
     const moves = this.chessEngine.moves({ square: square as any, verbose: true });
     const destinations = moves.map((m) => ({
       square: m.to,
-      isCapture: m.captured !== undefined || m.flags.includes("e"), // capture or en passant
+      isCapture: m.captured !== undefined || m.flags.includes("e"),
     }));
     this.board.highlightValidMoves(destinations);
   }
 
   private onMoveMade(from: string, to: string): void {
-    if (this.isProcessingMove || this.chessEngine.isGameOver()) return;
+    if (this.isProcessingMove || this.destroyed || this.chessEngine.isGameOver()) return;
 
-    // Verify if move is legal
     let actualTo = to;
 
     // Allow castling by dropping King on Rook
@@ -110,8 +117,6 @@ export default class GameManager {
     const match = moves.find((m) => m.to === actualTo);
 
     if (!match) {
-      // Snap back smoothly
-      const piece = this.pieceManager.getPieceAtSquare(from);
       if (piece) {
         this.pieceManager.movePiece(piece.id, from);
       } else {
@@ -120,13 +125,12 @@ export default class GameManager {
       return;
     }
 
-    // Pawn promotion handling
+    // Human pawn promotion: open the promotion chooser modal for Queen/Rook/Bishop/Knight
     if (match.flags.includes("p")) {
-      if (this.driver) {
-        this.scene.events.emit(ChessEvents.PROMOTION_NEEDED, from, actualTo);
-        return;
-      }
-      this.executeEngineMove({ from, to: actualTo, promotion: "q" });
+      this.isProcessingMove = true;
+      this.activePieceSquare = null;
+      this.board.clearOverlay();
+      this.scene.events.emit(ChessEvents.PROMOTION_NEEDED, from, actualTo);
       return;
     }
 
@@ -134,20 +138,26 @@ export default class GameManager {
   }
 
   private onPromotionChosen(from: string, to: string, promotion: PieceType): void {
+    if (this.destroyed) return;
+    this.isProcessingMove = false;
     this.executeEngineMove({ from, to, promotion });
   }
 
-  private onSquareClicked(square: string): void {
-    if (this.isProcessingMove || this.chessEngine.isGameOver()) return;
+  private onPromotionCancelled(): void {
+    if (this.destroyed) return;
+    this.isProcessingMove = false;
+    this.syncBoardState();
+  }
 
-    // If clicked square is own piece, select it instead
+  private onSquareClicked(square: string): void {
+    if (this.isProcessingMove || this.destroyed || this.chessEngine.isGameOver()) return;
+
     const piece = this.chessEngine.get(square as any);
     if (piece && piece.color === this.chessEngine.turn()) {
       this.onPieceSelected(square);
       return;
     }
 
-    // Try to move selected piece to clicked square
     if (this.activePieceSquare) {
       const from = this.activePieceSquare;
       this.activePieceSquare = null;
@@ -169,44 +179,43 @@ export default class GameManager {
     }
 
     try {
-      // Execute local chess.js calculation
       const res = this.chessEngine.move({
         from: move.from,
         to: move.to,
         promotion: move.promotion,
       } as any);
 
-      // Play specific sounds based on move flags
       if (res.captured) {
-        this.audio.play("snake"); // capture sound
-        const capturedPiece = this.pieceManager.getPieceAtSquare(move.to);
+        this.audio.play("snake");
+        // For en passant, the captured pawn sits on the destination file + origin rank.
+        const capturedSquare = res.flags.includes("e")
+          ? `${move.to[0]}${move.from[1]}`
+          : move.to;
+        const capturedPiece = this.pieceManager.getPieceAtSquare(capturedSquare);
         if (capturedPiece) {
           this.pieceManager.capturePiece(capturedPiece.id);
         }
       } else if (res.flags.includes("k") || res.flags.includes("q")) {
-        this.audio.play("ladder"); // castle sound
+        this.audio.play("ladder");
         this.animateCastlingRook(res);
       } else {
-        this.audio.play("move"); // standard move
+        this.audio.play("move");
       }
       this.board.highlightLastMove(res.from, res.to);
 
-      // Animate sliding piece
       this.pieceManager.movePiece(fromPiece.id, move.to, () => {
+        if (this.destroyed) return;
         this.syncBoardState();
         this.isProcessingMove = false;
 
-        // Check endgame state
         if (this.chessEngine.isGameOver()) {
           this.handleGameOver();
         } else if (this.chessEngine.inCheck()) {
-          this.audio.play("roll"); // Check alarm sound
+          this.audio.play("roll");
           this.scene.events.emit(ChessEvents.CHECK);
-          // Highlight King in check
           this.highlightKingInCheck();
         }
       });
-
     } catch {
       this.isProcessingMove = false;
       this.syncBoardState();
@@ -216,14 +225,19 @@ export default class GameManager {
   private syncBoardState(): void {
     this.board.clearOverlay();
 
-    this.pieceManager.createPieces(fenToPieces(this.chessEngine.fen()));
+    const fen = this.chessEngine.fen();
+    this.pieceManager.createPieces(fenToPieces(fen));
     this.hud.updateStatus(
-      this.chessEngine.turn() === "w" ? "White's Turn" : "Black's Turn"
+      this.chessEngine.turn() === "w" ? "White's Turn" : "Black's Turn",
     );
     this.scene.events.emit(ChessEvents.HISTORY_UPDATED, this.chessEngine.history());
+    this.scene.events.emit(ChessEvents.FEN_UPDATED, fen);
 
-    // Sync captures
     this.hud.updateCaptures(computeCaptures(this.chessEngine));
+
+    if (this.chessEngine.inCheck()) {
+      this.highlightKingInCheck();
+    }
 
     // AI Turn Trigger
     if (
@@ -231,8 +245,12 @@ export default class GameManager {
       this.chessEngine.turn() === "b" &&
       !this.chessEngine.isGameOver()
     ) {
-      this.isProcessingMove = true; // block human input
-      this.scene.time.delayedCall(800, () => {
+      this.isProcessingMove = true;
+      this.scene.time.delayedCall(600, () => {
+        if (this.destroyed || this.chessEngine.isGameOver()) {
+          this.isProcessingMove = false;
+          return;
+        }
         const solver = new ChessAI();
         const best = solver.findBestMove(this.chessEngine, this.settings.aiLevel);
         if (best) {
@@ -277,10 +295,6 @@ export default class GameManager {
     }
   }
 
-  private getCapturedPieces(): { w: PieceType[]; b: PieceType[] } {
-    return computeCaptures(this.chessEngine);
-  }
-
   private handleGameOver(): void {
     let msg = "Game Over";
     if (this.chessEngine.isCheckmate()) {
@@ -289,14 +303,19 @@ export default class GameManager {
     } else if (this.chessEngine.isDraw()) {
       if (this.chessEngine.isStalemate()) msg = "Draw by Stalemate";
       else if (this.chessEngine.isThreefoldRepetition()) msg = "Draw by Repetition";
-      else msg = "Draw by Agreement/Insufficient Material";
+      else if (this.chessEngine.isInsufficientMaterial()) msg = "Draw by Insufficient Material";
+      else msg = "Draw by Fifty-Move Rule";
     }
+
+    this.audio.play("win");
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(true);
 
     this.hud.updateStatus(msg);
     this.scene.events.emit(ChessEvents.GAME_OVER, msg);
   }
 
-  // ─── Undo & Flip Helpers ──────────────────────────────────────────────────
+  // ─── Undo & Replay Helpers ──────────────────────────────────────────────────
 
   undo(): void {
     if (this.isProcessingMove) return;
@@ -310,26 +329,16 @@ export default class GameManager {
 
   private animateCastlingRook(move: { from: string; to: string; flags: string }): void {
     if (!move.flags.includes("k") && !move.flags.includes("q")) return;
-    
+
     const rank = move.from[1];
-    let rookFrom: string;
-    let rookTo: string;
-    
-    if (move.flags.includes("k")) {
-      rookFrom = `h${rank}`;
-      rookTo = `f${rank}`;
-    } else {
-      rookFrom = `a${rank}`;
-      rookTo = `d${rank}`;
-    }
-    
+    const rookFrom = move.flags.includes("k") ? `h${rank}` : `a${rank}`;
+    const rookTo = move.flags.includes("k") ? `f${rank}` : `d${rank}`;
+
     const rook = this.pieceManager.getPieceAtSquare(rookFrom);
     if (rook) {
       this.pieceManager.movePiece(rook.id, rookTo);
     }
   }
-
-  private liveEngine: Chess | null = null;
 
   private handleReplayFen(fen: string): void {
     if (!this.liveEngine) {

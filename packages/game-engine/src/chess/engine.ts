@@ -250,8 +250,8 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
       const now = copy.pausedAtMs ?? this.now();
       for (const seatKey of Object.keys(copy.clocks)) {
         const clock = copy.clocks[seatKey];
-        if (clock && clock.startedAtMs !== null) {
-          const elapsed = Math.max(0, now - clock.startedAtMs);
+        if (clock && clock.startedAtMs !== null && now > clock.startedAtMs) {
+          const elapsed = now - clock.startedAtMs;
           clock.remainingMs = Math.max(0, clock.remainingMs - elapsed);
           clock.startedAtMs = now;
         }
@@ -342,12 +342,33 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
     }
   }
 
+  private stopAllClocks(state: ChessState, now: number): void {
+    if (!state.clocks) return;
+    if (state.currentSeat != null) {
+      this.finalizeClock(state, state.currentSeat, now);
+    }
+    for (const clock of Object.values(state.clocks)) {
+      clock.startedAtMs = null;
+    }
+  }
+
   private applyMove(
     action: ChessMoveAction,
     seat: number,
     state: ChessState,
     now: number,
   ): EngineActionResult<ChessState> {
+    // Check clock expiry before mutating the board so a flagged move does not pollute FEN/history.
+    if (state.clocks && state.timeControl) {
+      const activeClock = state.clocks[seat];
+      if (activeClock && activeClock.startedAtMs !== null) {
+        const remainingBeforeMove = Math.max(0, activeClock.remainingMs - Math.max(0, now - activeClock.startedAtMs));
+        if (remainingBeforeMove <= 0) {
+          return this.applyFlag(seat, state, now);
+        }
+      }
+    }
+
     const events: EngineEvent[] = [];
     const chess = new Chess(state.fen);
 
@@ -405,16 +426,13 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
       next.clocks = structuredClone(state.clocks);
       const remaining = this.finalizeClock(next, seat, now);
       if (remaining <= 0) {
-        next.finished = true;
-        next.gameOver = true;
-        next.winnerSeats = [seat === 0 ? 1 : 0];
-        next.result = seat === 0 ? "0-1" : "1-0";
-        next.endReason = "flag";
-        next.currentSeat = seat;
-        events.push({ type: "flag", seat });
-      } else {
-        next.clocks[seat]!.remainingMs = remaining + state.timeControl.incrementSeconds * 1000;
+        return this.applyFlag(seat, state, now);
+      }
+      next.clocks[seat]!.remainingMs = remaining + state.timeControl.incrementSeconds * 1000;
+      if (!next.finished) {
         this.startClock(next, next.currentSeat, now);
+      } else {
+        this.stopAllClocks(next, now);
       }
     } else {
       next.clocks = null;
@@ -443,6 +461,7 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
 
   private applyResign(seat: number, state: ChessState): EngineActionResult<ChessState> {
     const next = structuredClone(state);
+    this.stopAllClocks(next, this.now());
     next.finished = true;
     next.gameOver = true;
     next.winnerSeats = [seat === 0 ? 1 : 0];
@@ -471,6 +490,7 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
 
   private applyDrawAccept(seat: number, state: ChessState): EngineActionResult<ChessState> {
     const next = structuredClone(state);
+    this.stopAllClocks(next, this.now());
     next.drawOfferedBy = null;
     next.finished = true;
     next.gameOver = true;
@@ -522,12 +542,20 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
    */
   handleTimeout(kind: "turn" | "match", seat?: number): EngineActionResult<ChessState> {
     const state = this.state as ChessState;
+    if (state.finished || state.paused) {
+      return {
+        ok: false,
+        error: "Match is not in an active state",
+        state,
+        events: [],
+        finished: state.finished,
+        winnerSeats: state.winnerSeats,
+      };
+    }
     if (kind === "match") {
       const next = structuredClone(state);
       const now = this.now();
-      if (next.clocks && next.currentSeat != null) {
-        this.finalizeClock(next, next.currentSeat, now);
-      }
+      this.stopAllClocks(next, now);
       const mat = this.evaluateMaterial(next.fen);
       const whiteSeat = next.players.find((p) => p.color === "w")?.seat ?? 0;
       const blackSeat = next.players.find((p) => p.color === "b")?.seat ?? 1;
@@ -579,7 +607,11 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
         winnerSeats: state.winnerSeats,
       };
     }
-    return this.applyFlag(seat, state, this.now());
+    const result = this.applyFlag(seat, state, this.now());
+    if (result.ok) {
+      this.updateState(result.state);
+    }
+    return result;
   }
 
   private applyFlag(seat: number, state: ChessState, now: number): EngineActionResult<ChessState> {
@@ -595,6 +627,9 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
           finished: state.finished,
           winnerSeats: state.winnerSeats,
         };
+      }
+      for (const clock of Object.values(next.clocks)) {
+        clock.startedAtMs = null;
       }
     }
     next.finished = true;

@@ -61,56 +61,75 @@ export function useChessPanelState(game: Phaser.Game | null | undefined, online:
 
   const [localStatus,   setLocalStatus]   = useState<string>("WHITE'S TURN");
   const [localCaptures, setLocalCaptures] = useState<{ w: PieceType[]; b: PieceType[] }>({ w: [], b: [] });
-  const [localHistory, setLocalHistory] = useState<string[]>([]);
+  const [localHistory,  setLocalHistory]  = useState<string[]>([]);
+  const [localFen,      setLocalFen]      = useState<string | null>(null);
   const [isMuted,       setIsMuted]       = useState(false);
   const [tick,          setTick]          = useState(Date.now());
 
-  // Clock tick (100ms)
-  useEffect(() => {
-    const id = setInterval(() => setTick(Date.now()), 100);
-    return () => clearInterval(id);
-  }, []);
+  const s        = online ? gameState : null;
+  const isOnline = online;
+  const clockActive = Boolean(isOnline && s?.clocks && !s?.finished && !s?.paused);
 
-  // Scene event bridge (offline / AI)
+  // Only tick clocks when an online timed clock is actively counting down
+  useEffect(() => {
+    if (!clockActive) return;
+    setTick(Date.now());
+    const id = setInterval(() => setTick(Date.now()), 200);
+    return () => clearInterval(id);
+  }, [clockActive]);
+
+  // Scene event bridge (offline / AI + audio mute state)
   useEffect(() => {
     if (!game) return;
     let attachedScene: Phaser.Scene | null = null;
     const onStatus = (status: string) => setLocalStatus(status.toUpperCase());
     const onCaptures = (captures: { w: PieceType[]; b: PieceType[] }) => setLocalCaptures(captures);
     const onHistory = (history: string[]) => setLocalHistory(history);
+    const onFen = (fen: string) => setLocalFen(fen);
     setLocalHistory([]);
+    setLocalFen(null);
     const id = setInterval(() => {
-      const scene = game.scene.getScene("ChessScene");
+      const scene = game.scene.getScene("ChessScene") as (Phaser.Scene & { isAudioMuted?: () => boolean }) | undefined;
       if (!scene) return;
       clearInterval(id);
       attachedScene = scene;
+      if (typeof scene.isAudioMuted === "function") setIsMuted(scene.isAudioMuted());
       scene.events.on("chess:hud-status", onStatus);
       scene.events.on("chess:hud-captures", onCaptures);
       scene.events.on(ChessEvents.HISTORY_UPDATED, onHistory);
+      scene.events.on(ChessEvents.FEN_UPDATED, onFen);
     }, 100);
     return () => {
       clearInterval(id);
       attachedScene?.events.off("chess:hud-status", onStatus);
       attachedScene?.events.off("chess:hud-captures", onCaptures);
       attachedScene?.events.off(ChessEvents.HISTORY_UPDATED, onHistory);
+      attachedScene?.events.off(ChessEvents.FEN_UPDATED, onFen);
     };
   }, [game]);
 
-  const s        = online ? gameState : null;
-  const isOnline = online;
   const mode     = (game?.registry.get("mode") as "ai" | "pvp") ?? "ai";
   const aiLevel  = (game?.registry.get("aiLevel") as number)    ?? 2;
 
   const assignment = resolveChessParticipants(s?.players, userId);
+  const isSpectator = isOnline && Boolean(s?.players?.length) && !assignment;
+  const whiteParticipant = s?.players?.find((p) => p.color === "w");
+  const blackParticipant = s?.players?.find((p) => p.color === "b");
   const pendingPlayer: ChessParticipant | { userId: string; seat: number; color: null } = { userId: "", seat: -1, color: null };
-  const myPlayer = isOnline ? assignment?.local ?? pendingPlayer : { userId: "local", seat: 0, color: "w" as const };
-  const opponent = isOnline ? assignment?.opponent ?? pendingPlayer : { userId: "ai", seat: 1, color: "b" as const };
+
+  // Spectators see White at bottom & Black at top with full names, clocks, and captures.
+  const myPlayer = isOnline
+    ? (assignment?.local ?? whiteParticipant ?? pendingPlayer)
+    : { userId: "local", seat: 0, color: "w" as const };
+  const opponent = isOnline
+    ? (assignment?.opponent ?? blackParticipant ?? pendingPlayer)
+    : { userId: "ai", seat: 1, color: "b" as const };
 
   const oppName = isOnline
-    ? room?.players?.find((p) => p.id === opponent.userId)?.displayName || "Opponent"
+    ? room?.players?.find((p) => p.id === opponent.userId)?.displayName || (opponent.color === "b" ? "Black" : "Opponent")
     : mode === "ai" ? `StockAI (Lv${aiLevel})` : "Player 2";
   const myName  = isOnline
-    ? room?.players?.find((p) => p.id === myPlayer.userId)?.displayName || "You"
+    ? room?.players?.find((p) => p.id === myPlayer.userId)?.displayName || (isSpectator ? "White" : "You")
     : "Player 1";
 
   const clocks       = s?.clocks;
@@ -119,16 +138,21 @@ export function useChessPanelState(game: Phaser.Game | null | undefined, online:
   const myMs         = clocks?.[myKey]  ? liveRemainingMs(clocks[myKey]!,  tick, s?.paused) : Infinity;
   const oppMs        = clocks?.[oppKey] ? liveRemainingMs(clocks[oppKey]!, tick, s?.paused) : Infinity;
 
-  const isMySeatTurn  = isOnline ? myPlayer.seat >= 0 && s?.currentSeat === myPlayer.seat && s?.turn === myPlayer.color : localStatus.includes("WHITE");
-  const isOppTurn     = isOnline ? opponent.seat >= 0 && s?.currentSeat === opponent.seat && s?.turn === opponent.color : localStatus.includes("BLACK");
+  const isMySeatTurn  = isOnline ? myPlayer.seat >= 0 && !s?.finished && s?.currentSeat === myPlayer.seat && s?.turn === myPlayer.color : localStatus.includes("WHITE");
+  const isOppTurn     = isOnline ? opponent.seat >= 0 && !s?.finished && s?.currentSeat === opponent.seat && s?.turn === opponent.color : localStatus.includes("BLACK");
 
-  const drawOfferedByMe = myPlayer.seat >= 0 && s?.drawOfferedBy === myPlayer.seat;
-  const canAcceptDraw   = myPlayer.seat >= 0 && s?.drawOfferedBy != null && s.drawOfferedBy !== myPlayer.seat;
+  const drawOfferedByMe = !isSpectator && myPlayer.seat >= 0 && s?.drawOfferedBy === myPlayer.seat;
+  const canAcceptDraw   = !isSpectator && myPlayer.seat >= 0 && s?.drawOfferedBy != null && s.drawOfferedBy !== myPlayer.seat;
 
-  // Material advantage (positive = my advantage)
-  const myEval = s?.fen ? materialEval(s.fen) * (myPlayer.color === "b" ? -1 : 1) : 0;
+  // Material advantage in pawns (positive = bottom player's advantage; works both online and offline)
+  const activeFen = isOnline ? s?.fen : localFen;
+  const myEval = useMemo(() => {
+    if (!activeFen) return 0;
+    const centipawns = materialEval(activeFen) * (myPlayer.color === "b" ? -1 : 1);
+    return Math.round(centipawns / 100);
+  }, [activeFen, myPlayer.color]);
 
-  // Captured pieces from local captures or server history
+  // Captured pieces from server FEN or local captures
   const serverCaptures = useMemo(() => s?.fen ? computeCaptures(new Chess(s.fen)) : null, [s?.fen]);
   const captures = serverCaptures ?? localCaptures;
   const myCaptures = myPlayer.color === "b" ? captures.w : myPlayer.color === "w" ? captures.b : [];
@@ -140,23 +164,33 @@ export function useChessPanelState(game: Phaser.Game | null | undefined, online:
   const movePairs = pairChessHistory(s?.history ?? localHistory);
 
   const handleResign = () => {
-    if (isOnline) sendGameAction?.({ type: "resign" });
-    else {
-      const scene = game?.scene?.getScene("ChessScene");
-      if (scene) scene.events.emit(ChessEvents.GAME_OVER, "Game Over - Resigned");
+    if (isSpectator || s?.finished) return;
+    const scene = game?.scene?.getScene("ChessScene");
+    if (scene) {
+      // Trigger resign confirmation modal in ChessOverlays before forfeiting
+      scene.events.emit(ChessEvents.RESIGN_REQUESTED);
+    } else if (isOnline) {
+      sendGameAction?.({ type: "resign" });
     }
   };
-  const handleOfferDraw   = () => sendGameAction?.({ type: "draw-offer" });
-  const handleAcceptDraw  = () => sendGameAction?.({ type: "draw-accept" });
-  const handleDeclineDraw = () => sendGameAction?.({ type: "draw-decline" });
+  const handleOfferDraw   = () => { if (!isSpectator && !s?.finished) sendGameAction?.({ type: "draw-offer" }); };
+  const handleAcceptDraw  = () => { if (!isSpectator && !s?.finished) sendGameAction?.({ type: "draw-accept" }); };
+  const handleDeclineDraw = () => { if (!isSpectator && !s?.finished) sendGameAction?.({ type: "draw-decline" }); };
   const toggleSound = () => {
-    const scene = game?.scene?.getScene("ChessScene");
-    if (scene) { scene.sound.mute = !scene.sound.mute; setIsMuted(scene.sound.mute); }
+    const scene = game?.scene?.getScene("ChessScene") as (Phaser.Scene & { toggleAudioMute?: () => boolean }) | undefined;
+    if (!scene) return;
+    if (typeof scene.toggleAudioMute === "function") {
+      setIsMuted(scene.toggleAudioMute());
+    } else {
+      scene.sound.mute = !scene.sound.mute;
+      setIsMuted(scene.sound.mute);
+    }
   };
 
   return {
     s,
     isOnline,
+    isSpectator,
     mode,
     aiLevel,
     opponent,
@@ -391,6 +425,7 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
   const {
     s,
     isOnline,
+    isSpectator,
     mode,
     aiLevel,
     opponent,
@@ -422,11 +457,12 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
   const [activeTab, setActiveTab] = useState<"moves" | "chat">("moves");
   const moveHistoryRef = useRef<HTMLDivElement>(null);
 
+  // Only scroll to bottom when new moves arrive or switching back to Moves tab
   useEffect(() => {
     if (activeTab === "moves" && moveHistoryRef.current) {
       moveHistoryRef.current.scrollTop = moveHistoryRef.current.scrollHeight;
     }
-  });
+  }, [activeTab, movePairs.length]);
 
   return (
     <div className="
@@ -508,7 +544,11 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
       `}>
         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${isMySeatTurn ? "bg-amber-400 animate-ping" : "bg-sky-400"}`} />
         <span className="font-black text-[11px] tracking-widest uppercase">
-          {isMySeatTurn ? "Your Turn" : "Opponent's Turn"}
+          {s?.paused
+            ? "Match Paused"
+            : isSpectator
+              ? (isMySeatTurn ? `${myName}'s Turn` : `${oppName}'s Turn`)
+              : (isMySeatTurn ? "Your Turn" : "Opponent's Turn")}
         </span>
       </div>
 
@@ -624,44 +664,46 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
       {/* ── SEPARATOR ── */}
       <div className="h-px bg-slate-800/80" />
 
-      {/* ── MATCH CONTROLS ── */}
-      <div className="flex gap-2">
-        {isOnline && canAcceptDraw ? (
-          <>
-            <button
-              onClick={handleAcceptDraw}
-              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] uppercase tracking-wider shadow-lg shadow-emerald-600/20 transition-all hover:scale-[1.02] active:scale-[0.97] cursor-pointer"
-            >
-              Accept Draw
+      {/* ── MATCH CONTROLS (hidden for spectators and finished matches) ── */}
+      {!isSpectator && !s?.finished && (
+        <div className="flex gap-2">
+          {isOnline && canAcceptDraw ? (
+            <>
+              <button
+                onClick={handleAcceptDraw}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] uppercase tracking-wider shadow-lg shadow-emerald-600/20 transition-all hover:scale-[1.02] active:scale-[0.97] cursor-pointer"
+              >
+                Accept Draw
+              </button>
+              <button
+                onClick={handleDeclineDraw}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px] uppercase tracking-wider border border-slate-700 transition-colors cursor-pointer"
+              >
+                Decline
+              </button>
+            </>
+          ) : isOnline && drawOfferedByMe ? (
+            <button disabled className="flex-1 py-2.5 rounded-xl bg-amber-500/10 text-amber-400 font-bold text-[11px] border border-amber-500/30 cursor-not-allowed uppercase tracking-wider">
+              Draw Offered…
             </button>
+          ) : isOnline ? (
             <button
-              onClick={handleDeclineDraw}
-              className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px] uppercase tracking-wider border border-slate-700 transition-colors cursor-pointer"
+              onClick={handleOfferDraw}
+              disabled={s?.drawOfferedBy != null}
+              className="flex-1 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-amber-400 border border-slate-700 hover:border-amber-500/40 font-black text-[11px] uppercase tracking-wider transition-all disabled:opacity-40 cursor-pointer"
             >
-              Decline
+              Offer Draw
             </button>
-          </>
-        ) : isOnline && drawOfferedByMe ? (
-          <button disabled className="flex-1 py-2.5 rounded-xl bg-amber-500/10 text-amber-400 font-bold text-[11px] border border-amber-500/30 cursor-not-allowed uppercase tracking-wider">
-            Draw Offered…
-          </button>
-        ) : isOnline ? (
-          <button
-            onClick={handleOfferDraw}
-            disabled={s?.drawOfferedBy != null}
-            className="flex-1 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-amber-400 border border-slate-700 hover:border-amber-500/40 font-black text-[11px] uppercase tracking-wider transition-all disabled:opacity-40 cursor-pointer"
-          >
-            Offer Draw
-          </button>
-        ) : null}
+          ) : null}
 
-        <button
-          onClick={handleResign}
-          className="flex-1 py-2.5 rounded-xl bg-rose-950/40 hover:bg-rose-900/50 text-rose-400 border border-rose-900/60 hover:border-rose-500/50 font-black text-[11px] uppercase tracking-wider transition-all hover:scale-[1.02] active:scale-[0.97] cursor-pointer"
-        >
-          Resign
-        </button>
-      </div>
+          <button
+            onClick={handleResign}
+            className="flex-1 py-2.5 rounded-xl bg-rose-950/40 hover:bg-rose-900/50 text-rose-400 border border-rose-900/60 hover:border-rose-500/50 font-black text-[11px] uppercase tracking-wider transition-all hover:scale-[1.02] active:scale-[0.97] cursor-pointer"
+          >
+            Resign
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -728,6 +770,7 @@ export interface ChessMobileBottomProps extends ChessMatchPanelProps {
 
 export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomProps) {
   const {
+    s,
     myPlayer,
     opponent,
     myName,
@@ -739,6 +782,7 @@ export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomP
     myEval,
     movePairs,
     isOnline,
+    isSpectator,
     drawOfferedByMe,
     canAcceptDraw,
     handleOfferDraw,
@@ -810,33 +854,37 @@ export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomP
           </button>
         )}
 
-        {isOnline ? (
-          <button
-            onClick={canAcceptDraw ? handleAcceptDraw : handleOfferDraw}
-            disabled={drawOfferedByMe}
-            className="py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95 disabled:opacity-50"
-          >
-            <Handshake size={14} className="text-indigo-400" />
-            <span>{canAcceptDraw ? "Accept Draw" : "Draw"}</span>
-          </button>
-        ) : onReplay ? (
-          <button
-            onClick={onReplay}
-            className="py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-rose-400 hover:text-rose-300 border border-slate-800 hover:border-rose-900/50 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95"
-            title="Reset Match"
-          >
-            <RefreshCcw size={13} />
-            <span>Reset</span>
-          </button>
-        ) : null}
+        {!isSpectator && !s?.finished && (
+          isOnline ? (
+            <button
+              onClick={canAcceptDraw ? handleAcceptDraw : handleOfferDraw}
+              disabled={drawOfferedByMe}
+              className="py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+            >
+              <Handshake size={14} className="text-indigo-400" />
+              <span>{canAcceptDraw ? "Accept Draw" : "Draw"}</span>
+            </button>
+          ) : onReplay ? (
+            <button
+              onClick={onReplay}
+              className="py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-rose-400 hover:text-rose-300 border border-slate-800 hover:border-rose-900/50 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95"
+              title="Reset Match"
+            >
+              <RefreshCcw size={13} />
+              <span>Reset</span>
+            </button>
+          ) : null
+        )}
 
-        <button
-          onClick={handleResign}
-          className="py-1.5 sm:py-2 px-3 sm:px-4 rounded-xl bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-900/60 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95"
-        >
-          <Flag size={14} className="text-rose-400" />
-          <span>Resign</span>
-        </button>
+        {!isSpectator && !s?.finished && (
+          <button
+            onClick={handleResign}
+            className="py-1.5 sm:py-2 px-3 sm:px-4 rounded-xl bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-900/60 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95"
+          >
+            <Flag size={14} className="text-rose-400" />
+            <span>Resign</span>
+          </button>
+        )}
       </div>
 
       {/* ── MOBILE MOVE HISTORY MODAL ── */}

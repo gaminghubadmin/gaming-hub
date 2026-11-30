@@ -54,9 +54,6 @@ export interface ChessRemoteState {
   blackPlayerId?: string;
 }
 
-// ...
-
-
 interface ChessRemoteEvent {
   type: string;
   isCapture?: boolean;
@@ -76,9 +73,9 @@ export default class ChessMultiplayerDriver {
   private pieceManager: PieceManager;
   private hud: HUDManager;
   private audio: AudioManager;
-  private readonly mySeat: number | null;
+  private mySeat: number | null;
   private myColor: "w" | "b" | null = null;
-  private readonly names: string[];
+  private names: string[];
 
   private mirror = new Chess();
   private lastState: ChessRemoteState | null = null;
@@ -104,7 +101,26 @@ export default class ChessMultiplayerDriver {
     this.hud = hud;
     this.audio = audio;
     this.mySeat = mySeat;
-    this.names = names;
+    this.names = [...names];
+  }
+
+  /** Update local seat dynamically when room state hydrates after scene mount. */
+  setMySeat(seat: number | null): void {
+    if (this.mySeat === seat || this.destroyed) return;
+    this.mySeat = seat;
+    if (this.lastState) {
+      this.syncParticipantAssignment(this.lastState);
+      this.render(this.lastState);
+    }
+  }
+
+  /** Update player display names dynamically without destroying the scene. */
+  setNames(names: string[]): void {
+    if (!names || names.length === 0) return;
+    this.names = [...names];
+    if (this.lastState && !this.destroyed) {
+      this.updateStatus(this.lastState);
+    }
   }
 
   start(): void {
@@ -113,43 +129,19 @@ export default class ChessMultiplayerDriver {
     this.scene.events.on(ChessEvents.SQUARE_CLICKED, this.onSquareClicked, this);
     this.scene.events.on(ChessEvents.REPLAY_FEN, this.handleReplayFen, this);
     this.scene.events.on(ChessEvents.REPLAY_EXIT, this.handleReplayExit, this);
-    this.scene.events.on(ChessEvents.PROMOTION_NEEDED, this.handlePromotionNeeded, this);
     this.scene.events.on(ChessEvents.PROMOTION_CHOSEN, this.onPromotionChosen, this);
-    this.scene.events.emit("CUSTOM:CHECK_STATE"); // Force initial state check
+    this.scene.events.on(ChessEvents.PROMOTION_CANCELLED, this.onPromotionCancelled, this);
     this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.stop());
 
-    // Setup both subscription-based and event-based state detection
-    console.log("[ChessMultiplayerDriver] Setting up subscription and event listeners");
-    
     this.unsubscribe = useMultiplayerStore.subscribe((state, prev) => {
-      console.log("[ChessMultiplayerDriver] Subscription callback fired! prev.renderKey:", prev.renderKey, "->", state.renderKey);
-      if (this.destroyed) {
-        console.log("[ChessMultiplayerDriver] Subscription callback skipped: driver destroyed");
-        return;
-      }
-      // Use renderKey to detect actual state changes instead of shallow comparison
-      if (state.renderKey !== prev.renderKey || state.winner !== prev.winner) {
-        console.log("[ChessMultiplayerDriver] State changed, applying new state");
-        const gameState = state.gameState as unknown as ChessRemoteState | null;
-        console.log("[ChessMultiplayerDriver] Applying new state with FEN:", gameState?.fen?.substring(0, 20) + "...");
+      if (this.destroyed) return;
+      if (
+        state.gameState !== prev.gameState ||
+        state.renderKey !== prev.renderKey ||
+        state.winner !== prev.winner ||
+        state.matchId !== prev.matchId
+      ) {
         this.applyState(state.gameState, state.lastEvents, state.winner);
-        this.scene.events.emit("CUSTOM:STATE_SYNCED", state.gameState);
-      } else {
-        console.log("[ChessMultiplayerDriver] State unchanged, renderKey:", state.renderKey);
-      }
-    });
-
-    // Actively poll for state changes as fallback
-    this.scene.time.addEvent({
-      delay: 100,
-      loop: true,
-      callback: () => {
-        const current = useMultiplayerStore.getState();
-        const currentFen = (current.gameState as any)?.fen;
-        if (currentFen && this.lastState?.fen !== currentFen) {
-          console.log("[ChessMultiplayerDriver] Poll detected FEN change");
-          this.applyState(current.gameState, current.lastEvents, current.winner);
-        }
       }
     });
 
@@ -159,23 +151,31 @@ export default class ChessMultiplayerDriver {
   }
 
   stop(): void {
-    console.log("[ChessMultiplayerDriver] stop called, destroyed:", this.destroyed);
     this.destroyed = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
-    
+
     this.scene.events.off(ChessEvents.PIECE_SELECTED, this.onPieceSelected, this);
     this.scene.events.off(ChessEvents.MOVE_MADE, this.onMoveMade, this);
     this.scene.events.off(ChessEvents.SQUARE_CLICKED, this.onSquareClicked, this);
     this.scene.events.off(ChessEvents.REPLAY_FEN, this.handleReplayFen, this);
     this.scene.events.off(ChessEvents.REPLAY_EXIT, this.handleReplayExit, this);
     this.scene.events.off(ChessEvents.PROMOTION_CHOSEN, this.onPromotionChosen, this);
-    this.scene.events.off(ChessEvents.PROMOTION_NEEDED, this.handlePromotionNeeded);
-    
-    // Stop the intro scene if exists
-    this.scene.scene.stop("IntroScene");
-    
-    console.log("[ChessMultiplayerDriver] All event listeners cleaned up");
+    this.scene.events.off(ChessEvents.PROMOTION_CANCELLED, this.onPromotionCancelled, this);
+  }
+
+  private notifyGameOver(isOver: boolean): void {
+    const cb = this.scene.registry?.get("onGameOver");
+    if (typeof cb === "function") cb(isOver);
+  }
+
+  private syncParticipantAssignment(s: ChessRemoteState): void {
+    const assignment = resolveChessParticipants(s.players, useAuthStore.getState().user?.id);
+    this.myColor = assignment && assignment.local.seat === this.mySeat ? assignment.local.color : null;
+    const shouldFlip = assignment ? orientationForChessColor(assignment.local.color) === "black" : false;
+    if (this.board.isFlipped() !== shouldFlip) {
+      this.board.drawBoard(shouldFlip);
+    }
   }
 
   // ─── Input routing ──────────────────────────────────────────────────────────
@@ -183,7 +183,7 @@ export default class ChessMultiplayerDriver {
   private canInteract(): boolean {
     if (this.destroyed || this.waitingForServer || this.mySeat == null) return false;
     const s = this.lastState;
-    if (!s || s.finished || s.currentSeat !== this.mySeat) return false;
+    if (!s || s.finished || s.paused || s.currentSeat !== this.mySeat) return false;
     return s.turn === this.myColor;
   }
 
@@ -198,11 +198,13 @@ export default class ChessMultiplayerDriver {
       }
       this.activeSquare = null;
       this.board.clearOverlay();
+      this.highlightKingIfInCheck(this.lastState);
       return;
     }
 
     this.activeSquare = square;
     this.board.clearOverlay();
+    this.highlightKingIfInCheck(this.lastState);
     this.board.highlightSquare(square);
 
     const moves = this.mirror.moves({ square: square as never, verbose: true });
@@ -246,10 +248,14 @@ export default class ChessMultiplayerDriver {
     if (!match) {
       this.activeSquare = null;
       this.board.clearOverlay();
+      this.highlightKingIfInCheck(this.lastState);
+      // Snap dragged piece back smoothly if invalid drop
+      const dragged = this.pieceManager.getPieceAtSquare(from);
+      if (dragged) this.pieceManager.movePiece(dragged.id, from);
       return;
     }
 
-    // Pawn promotion: emit event to trigger the modal.
+    // Pawn promotion: disable board input and emit PROMOTION_NEEDED once for ChessOverlays.
     if (match.flags.includes("p")) {
       this.waitingForServer = true;
       this.activeSquare = null;
@@ -273,11 +279,17 @@ export default class ChessMultiplayerDriver {
       to,
       ...(promotion ? { promotion } : {}),
     }).then((res) => {
+      if (this.destroyed) return;
       this.waitingForServer = false;
       if (res.ok) return;
       if (res.error) this.hud.updateStatus(res.error);
-      // The server never broadcast a state for a rejected move — snap back.
-      if (this.lastState) this.render(this.lastState);
+      // The server never broadcast a state for a rejected move — snap back cleanly.
+      if (this.lastState) {
+        if (this.lastState.fen) {
+          this.pieceManager.syncPieces(fenToPieces(this.lastState.fen), null);
+        }
+        this.render(this.lastState);
+      }
     });
   }
 
@@ -286,37 +298,27 @@ export default class ChessMultiplayerDriver {
   }
 
   // ─── State application ──────────────────────────────────────────────────────
-  
+
   public applyState(
     state: unknown,
     events: { type: string }[] | undefined = [],
-    winner: WinnerInfo | null = null,
+    _winner: WinnerInfo | null = null,
   ): void {
-    console.log("[ChessMultiplayerDriver] applyState called, destroyed:", this.destroyed, "gameState exists:", !!state);
     if (!state || this.destroyed) return;
     this.waitingForServer = false;
     const s = state as ChessRemoteState;
-    if (!s.fen) {
-      console.log("[ChessMultiplayerDriver] applyState skipped: no FEN in state");
-      return;
-    }
-
-    console.log("[ChessMultiplayerDriver] Applying state with FEN:", s.fen?.substring(0, 20) + "...", "finished:", s.finished);
+    if (!s.fen) return;
 
     // A fresh match means a rematch happened — clear the previous result.
     if (this.winnerShown && !s.finished) {
       this.winnerShown = false;
+      this.notifyGameOver(false);
       this.scene.events.emit(ChessEvents.GAME_OVER, "MP|reset");
     }
 
     this.lastState = s;
-    const assignment = resolveChessParticipants(s.players, useAuthStore.getState().user?.id);
-    this.myColor = assignment?.local.seat === this.mySeat ? assignment.local.color : null;
-    if (assignment && this.board.isFlipped() !== (orientationForChessColor(assignment.local.color) === "black")) {
-      this.board.drawBoard(orientationForChessColor(assignment.local.color) === "black");
-    }
+    this.syncParticipantAssignment(s);
     this.mirror.load(s.fen);
-    console.log("[ChessMultiplayerDriver] Mirror engine loaded, current turn:", this.mirror.turn());
 
     const lastMove =
       s.lastMove && s.lastMove.from && s.lastMove.to
@@ -334,12 +336,39 @@ export default class ChessMultiplayerDriver {
     }
 
     if (s.finished) this.isInReplay = false;
-    if (!this.isInReplay && lastMove) this.board.highlightLastMove(lastMove.from, lastMove.to);
+    this.board.clearOverlay();
+    if (!this.isInReplay && lastMove) {
+      this.board.highlightLastMove(lastMove.from, lastMove.to);
+    } else if (!lastMove) {
+      this.board.clearLastMove();
+    }
+    this.highlightKingIfInCheck(s);
     this.render(s);
 
     if (s.finished && !this.winnerShown) {
       this.winnerShown = true;
+      this.notifyGameOver(true);
       this.scheduleResult(s);
+    }
+  }
+
+  private highlightKingIfInCheck(s: ChessRemoteState | null): void {
+    if (!s || !s.inCheck || s.finished) return;
+    const turn = this.mirror.turn();
+    const boardState = this.mirror.board();
+    const files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const ranks = ["8", "7", "6", "5", "4", "3", "2", "1"];
+
+    for (let r = 0; r < 8; r++) {
+      const row = boardState[r];
+      if (!row) continue;
+      for (let c = 0; c < 8; c++) {
+        const item = row[c];
+        if (item && item.type === "k" && item.color === turn) {
+          this.board.highlightSquare(`${files[c] ?? ""}${ranks[r] ?? ""}`, true);
+          return;
+        }
+      }
     }
   }
 
@@ -354,12 +383,17 @@ export default class ChessMultiplayerDriver {
   }
 
   private updateStatus(s: ChessRemoteState): void {
-    if (this.mySeat == null) {
-      this.hud.updateStatus("Spectating");
+    if (s.paused && !s.finished) {
+      this.hud.updateStatus("Match paused");
       return;
     }
 
-    if (s.drawOfferedBy != null) {
+    if (this.mySeat == null) {
+      this.hud.updateStatus(s.finished ? "Match ended" : "Spectating");
+      return;
+    }
+
+    if (s.drawOfferedBy != null && !s.finished) {
       const offerer = this.seatName(s.drawOfferedBy);
       const status = s.drawOfferedBy === this.mySeat
         ? "You offered a draw"
@@ -371,20 +405,20 @@ export default class ChessMultiplayerDriver {
     let status: string;
     if (s.checkmate) {
       const winner = s.turn === "w" ? this.seatName(1) : this.seatName(0);
-      status = `Checkmate! ${winner ?? "Opponent"} wins (by ${s.endReason || "checkmate"})`;
+      status = `Checkmate! ${winner} wins`;
     } else if (s.stalemate) {
-      status = `Draw by stalemate`;
+      status = "Draw by stalemate";
     } else if (s.insufficientMaterial) {
       status = "Draw by insufficient material";
     } else if (s.draw) {
-      status = "Draw";
+      status = s.endReason ? `Draw (${s.endReason})` : "Draw";
     } else if (s.finished) {
-      const reason = s.endReason || s.result === "1/2-1/2" ? "Draw" : "Game over";
+      const reason = s.endReason || (s.result === "1/2-1/2" ? "Draw" : "Game over");
       status = `${s.result === "*" ? "Game over" : s.result} (${reason})`;
     } else if (s.inCheck) {
-      status = s.currentSeat === this.mySeat ? "Check! Your turn" : "Check! Opponent\'s turn";
+      status = s.currentSeat === this.mySeat ? "Check! Your turn" : "Check! Opponent's turn";
     } else {
-      status = s.currentSeat === this.mySeat ? "Your turn" : `${this.seatName(s.currentSeat ?? 0)}\'s turn`;
+      status = s.currentSeat === this.mySeat ? "Your turn" : `${this.seatName(s.currentSeat ?? 0)}'s turn`;
     }
 
     this.hud.updateStatus(status);
@@ -395,21 +429,33 @@ export default class ChessMultiplayerDriver {
       this.scene.input.enabled = false;
       return;
     }
-    const myTurn = !s.finished && s.currentSeat === this.mySeat && s.turn === this.myColor;
+    const myTurn = !s.finished && !s.paused && s.currentSeat === this.mySeat && s.turn === this.myColor;
     this.scene.input.enabled = myTurn;
     if (!myTurn) {
       this.activeSquare = null;
       this.board.clearOverlay();
+      this.highlightKingIfInCheck(s);
     }
   }
 
   private scheduleResult(s: ChessRemoteState): void {
-    const winnerSeat = s.winnerSeats?.[0];
+    const seats = s.winnerSeats ?? [];
+    const isDraw = Boolean(s.draw) || seats.length === 0 || seats.length > 1;
+    const winnerSeat = !isDraw ? seats[0] : undefined;
+
+    this.audio.play("win");
 
     this.scene.time.delayedCall(700, () => {
       if (this.destroyed) return;
       if (winnerSeat != null) {
-        const won = this.mySeat != null && winnerSeat === this.mySeat;
+        if (this.mySeat == null) {
+          this.scene.events.emit(
+            ChessEvents.GAME_OVER,
+            `MP|spectator|${this.seatName(winnerSeat)} Wins`,
+          );
+          return;
+        }
+        const won = winnerSeat === this.mySeat;
         this.scene.events.emit(
           ChessEvents.GAME_OVER,
           `MP|${won ? "win" : "lose"}|${this.seatName(winnerSeat)}`,
@@ -422,6 +468,16 @@ export default class ChessMultiplayerDriver {
 
   private onPromotionChosen(from: string, to: string, pieceType: "q" | "r" | "b" | "n"): void {
     this.sendMove(from, to, pieceType);
+  }
+
+  private onPromotionCancelled(): void {
+    this.waitingForServer = false;
+    if (this.lastState && !this.destroyed) {
+      if (this.lastState.fen) {
+        this.pieceManager.syncPieces(fenToPieces(this.lastState.fen), null);
+      }
+      this.render(this.lastState);
+    }
   }
 
   private handleReplayFen(fen: string): void {
@@ -439,13 +495,5 @@ export default class ChessMultiplayerDriver {
       this.pieceManager.syncPieces(fenToPieces(this.lastState.fen), this.lastState.lastMove);
       this.render(this.lastState);
     }
-  }
-
-  private handlePromotionNeeded(from: string, to: string): void {
-    this.waitingForServer = true;
-    this.activeSquare = null;
-    this.scene.input.enabled = false;
-    this.board.clearOverlay();
-    this.scene.events.emit(ChessEvents.PROMOTION_NEEDED, from, to);
   }
 }
