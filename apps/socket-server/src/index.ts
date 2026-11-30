@@ -764,11 +764,7 @@ async function main(): Promise<void> {
     };
 
     // Room Management
-    registerRoomLifecycleHandlers(socket, framework, user.userId, guard, assertFeatureEnabled, (roomId) => {
-      logger.info(`[CARROM JOIN] User ${user.userId} joined room ${roomId}`);
-      const roomSockets = io.sockets.adapter.rooms.get(`room:${roomId}`);
-      logger.info(`[CARROM JOIN] Room room:${roomId} now has ${roomSockets?.size ?? 0} sockets`);
-    });
+    registerRoomLifecycleHandlers(socket, framework, user.userId, guard, assertFeatureEnabled);
 
     socket.on("room:leave", (payload, ack) =>
       void guard(ack, async () => {
@@ -819,16 +815,8 @@ async function main(): Promise<void> {
     socket.on("game:action", (payload, ack) =>
       void guard(ack, async () => {
         await assertFeatureEnabled("games.enabled", "Games");
-        logger.info(`[CARROM ACTION] game:action received from user ${user.userId} (socket: ${socket.id}) in room ${payload.roomId}`);
-        logger.info(`[CARROM ACTION] Action type: ${payload.action?.type}`);
-        
-        const roomSockets = io.sockets.adapter.rooms.get(`room:${payload.roomId}`);
-        logger.info(`[CARROM ACTION] Room room:${payload.roomId} has ${roomSockets?.size ?? 0} sockets before action`);
-        
         const result = await applySocketGameAction(framework, user.userId, payload);
 
-        logger.info(`[CARROM ACTION] game:action processed for user ${user.userId}, result: ${result.ok}`);
-        
         ack?.({ 
           ok: true, 
           data: {

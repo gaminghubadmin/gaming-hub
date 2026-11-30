@@ -37,8 +37,13 @@ import { CARROM_MAX_SHOT_SPEED, POCKET_CAPTURE_RADIUS, type CarromTrajectoryKeyf
 import { Crown, Sparkles, CheckCircle2, AlertTriangle, Play, RefreshCw, X, MessageSquare, Clock } from "lucide-react";
 import { CarromBoardRenderer } from "./rendering/CarromBoardRenderer";
 import { CarromPieceRenderer } from "./rendering/CarromPieceRenderer";
-import { CarromEffectsRenderer } from "./rendering/CarromEffectsRenderer";
-import { CarromHUD, CarromGameOverModal } from "./components/CarromOverlays";
+import {
+  playCarromStrike,
+  playCarromCoinHit,
+  playCarromPocket,
+  playCarromFoul,
+  playCarromWin,
+} from "./carromSound";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -223,8 +228,6 @@ function fromServerState(
     );
   }
 
-  console.log(`[CarromMultiplayer] (Seat ${mySeat}) Initialized coins from server:`, coins.map(c => `${c.id}=${c.type}`).join(", "));
-
   return coins;
 }
 
@@ -316,7 +319,8 @@ const CarromMultiplayer: React.FC<Props> = ({
   const dragStateRef = useRef<"idle" | "dragging">("idle");
   const dragStartRef = useRef({ x: 0, y: 0 });
   const currentAimRef = useRef({ x: 0, y: 0 });
-  const [dragAim, setDragAim] = useState({ sx: 0, sy: 0, ex: 0, ey: 0, power: 0 });
+  const dragAimRef = useRef({ sx: 0, sy: 0, ex: 0, ey: 0, power: 0 });
+  const canvasSizeRef = useRef({ w: W, h: H, dpr: 1 });
 
   const [strikerPos, setStrikerPos] = useState(0);
   const strikerPosRef = useRef(0);
@@ -410,13 +414,6 @@ const CarromMultiplayer: React.FC<Props> = ({
         predictionRef.current = null;
         awaitingShotRef.current = false;
         const seat = mySeatRef.current;
-        console.log("[CarromMultiplayer] REMOTE_SHOT_RECEIVED", {
-          shotId,
-          playerSeat: seat,
-          bySeat,
-          hasKeyframes: !!keyframes?.length,
-          totalKeyframes: keyframes?.length,
-        });
 
         authoritativeShotRef.current = {
           shotId,
@@ -438,12 +435,9 @@ const CarromMultiplayer: React.FC<Props> = ({
             pocketEvents,
           };
 
-          console.log("[CarromMultiplayer] ANIMATION_START", {
-            shotId,
-            playerSeat: seat,
-            totalKeyframes: keyframes.length,
-            durationMs,
-          });
+          if (!continuingPreview) {
+            playCarromStrike(power);
+          }
 
           isTurnActiveRef.current = true;
           turnFramesRef.current = 0;
@@ -564,6 +558,7 @@ const CarromMultiplayer: React.FC<Props> = ({
     };
 
     driver.onFoul = (reason) => {
+      playCarromFoul();
       toast.error(`Foul: ${reason}`, { id: "foul", duration: 3000 });
     };
 
@@ -572,6 +567,7 @@ const CarromMultiplayer: React.FC<Props> = ({
       // Show the result after the final shot has finished playing on the board.
       if (!isTurnActiveRef.current) setGameOver(true);
       if (!readOnly && seat === mySeat) {
+        playCarromWin();
         confetti({ particleCount: 140, spread: 85 });
       }
     };
@@ -661,7 +657,8 @@ const CarromMultiplayer: React.FC<Props> = ({
       isMyTurnRef.current = myTurn;
       setIsMyTurn(myTurn);
 
-      const exp = state.turnExpiresAt ?? (state.turnStartedAtMs ? state.turnStartedAtMs + 30000 : null);
+      const turnDurationMs = state.turnTimerConfig?.turnDurationMs ?? 30000;
+      const exp = state.turnExpiresAt ?? (state.turnStartedAtMs ? state.turnStartedAtMs + turnDurationMs : null);
       turnExpiresAtRef.current = exp;
       pausedAtRef.current = state.paused ? state.pausedAtMs ?? (typeof state.serverTimestamp === "number" ? state.serverTimestamp : Date.now() + serverOffsetRef.current) : null;
       setTurnExpiresAt(exp);
@@ -689,9 +686,19 @@ const CarromMultiplayer: React.FC<Props> = ({
             lastAuthoritativeStrikerXRef.current = W / 2 + clampedOffset;
           }
         }
+        setStrikerOverlap(checkStrikerOverlap());
+      } else {
+        setStrikerOverlap(false);
       }
 
-      if (state.finished) setGameOver(true);
+      if (state.finished) {
+        if (state.winnerSeats && state.winnerSeats.length === 1) {
+          setWinnerSeat(state.winnerSeats[0] ?? null);
+        } else {
+          setWinnerSeat(null);
+        }
+        setGameOver(true);
+      }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -884,35 +891,19 @@ const CarromMultiplayer: React.FC<Props> = ({
         const p2 = k2Map.get(c.id);
 
         if (p2 && p2.pocketed && typeof p2.pocketIndex === "number") {
-          const matchId = useMultiplayerStore.getState().matchId ?? "match";
           const pocketKey = `${traj.shotId}:${c.id}`;
-          const eventId = `${traj.shotId}:${c.id}:${p2.pocketIndex}`;
 
           if (processedPocketEventsRef.current.has(pocketKey)) {
             shotDupCountRef.current[traj.shotId] = (shotDupCountRef.current[traj.shotId] || 0) + 1;
-            console.warn("[CARROM] DUPLICATE_POCKET_EVENT_IGNORED", {
-              matchId,
-              shotId: traj.shotId,
-              coinId: c.id,
-              coinType: c.type,
-              pocketIndex: p2.pocketIndex,
-              eventId,
-              pocketKey,
-            });
             continue;
           }
           processedPocketEventsRef.current.add(pocketKey);
           shotAnimCountRef.current[traj.shotId] = (shotAnimCountRef.current[traj.shotId] || 0) + 1;
-
-          console.log("[CARROM] POCKET_ANIMATION_STARTED", {
-            matchId,
-            shotId: traj.shotId,
-            coinId: c.id,
-            coinType: c.type,
-            pocketIndex: p2.pocketIndex,
-            eventId,
-            animationState: "pocketing",
-          });
+          if (c.type === "striker") {
+            playCarromFoul();
+          } else {
+            playCarromPocket(c.type === "queen");
+          }
 
           const p = getViewPocket(p2.pocketIndex, seat);
           c.pocketing = {
@@ -997,25 +988,6 @@ const CarromMultiplayer: React.FC<Props> = ({
       }
 
       if (progress >= 1) {
-        const matchId = useMultiplayerStore.getState().matchId ?? "match";
-        console.log("[CARROM] SHOT_SUMMARY", {
-          matchId,
-          shotId: traj.shotId,
-          shooterId: `seat-${traj.targetState.lastActionSeat ?? 0}`,
-          pocketedCoins: traj.pocketEvents.map((pe) => ({
-            coinId: pe.coinId,
-            coinType: pe.coinType,
-            pocketIndex: pe.pocketIndex,
-          })),
-          pocketEventCount: traj.pocketEvents.length,
-          animationEventCount: shotAnimCountRef.current[traj.shotId] || 0,
-          duplicateEventCount: shotDupCountRef.current[traj.shotId] || 0,
-          finalTurnPlayerId: `seat-${traj.targetState.currentSeat}`,
-        });
-        console.log("[CarromMultiplayer] ANIMATION_COMPLETE", {
-          shotId: traj.shotId,
-          playerSeat: seat,
-        });
         activeTrajectoryRef.current = null;
         if (awaitingShotRef.current && predictionRef.current) {
           // The preview finished before confirmation. Hold the settled board;
@@ -1148,11 +1120,14 @@ const CarromMultiplayer: React.FC<Props> = ({
               if (dvn > 0) {
                 // Match server: striker collisions use 0.90, coin-coin use 0.82
                 const restit = a.type === "striker" || b.type === "striker" ? 0.90 : 0.82;
-                const imp = -(2 * a.mass * b.mass * dvn) / (a.mass + b.mass) * restit;
+                const imp = -((1 + restit) * a.mass * b.mass * dvn) / (a.mass + b.mass);
                 a.vx += (imp * nx) / a.mass;
                 a.vy += (imp * ny) / a.mass;
                 b.vx -= (imp * nx) / b.mass;
                 b.vy -= (imp * ny) / b.mass;
+                if (dvn > 1.2) {
+                  playCarromCoinHit(Math.min(1, dvn / 14));
+                }
 
                 // Tangential torque imparts visual spin
                 const tx = -ny;
@@ -1243,19 +1218,6 @@ const CarromMultiplayer: React.FC<Props> = ({
       c.pocketing.alpha = Math.max(0, 1 - pt * pt);
       c.spin = (c.spin || 0) + 0.15;
       if (pt >= 1) {
-        const matchId = useMultiplayerStore.getState().matchId ?? "match";
-        const pIndex = c.pocketing.pocketIndex ?? 0;
-        const pShotId = c.pocketing.shotId ?? "shot";
-        const pEventId = `${pShotId}:${c.id}:${pIndex}`;
-        console.log("[CARROM] POCKET_ANIMATION_COMPLETED", {
-          matchId,
-          shotId: pShotId,
-          coinId: c.id,
-          coinType: c.type,
-          pocketIndex: pIndex,
-          eventId: pEventId,
-          animationState: "pocketed",
-        });
         c.active = false;
         c.pocketed = true;
         c.pocketing = undefined;
@@ -1264,20 +1226,14 @@ const CarromMultiplayer: React.FC<Props> = ({
       }
     }
 
-    // Update authoritative turn timer
+    // Update authoritative turn timer (only trigger React state update when whole second changes)
     if (turnExpiresAtRef.current && !isTurnActiveRef.current && !gameOver) {
       const currentServerTime = Date.now() + serverOffsetRef.current;
       const remMs = remainingCarromTurnMs(turnExpiresAtRef.current, currentServerTime, pausedAtRef.current);
       const remSec = Math.ceil(remMs / 1000);
-      setTurnSecondsRemaining(remSec);
-
       if (remSec !== lastLoggedSecRef.current) {
         lastLoggedSecRef.current = remSec;
-        console.log("[CARROM TIMER] TICK", {
-          turnNumber: turnNumberRef.current,
-          playerId: isMyTurnRef.current ? "you" : "opponent",
-          remaining: remSec,
-        });
+        setTurnSecondsRemaining(remSec);
       }
     }
 
@@ -1311,24 +1267,14 @@ const CarromMultiplayer: React.FC<Props> = ({
       }
     }
 
-    // Render Canvas with High-DPI support
-    const rect = canvas.getBoundingClientRect();
-    const cssWidth = Math.round(rect.width) || W;
-    const cssHeight = Math.round(rect.height) || H;
-    const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+    // Render Canvas using cached High-DPI backing resolution (updated by ResizeObserver, no per-frame reflow)
+    const { w: cssWidth, h: cssHeight, dpr } = canvasSizeRef.current;
     const targetW = Math.round(cssWidth * dpr);
     const targetH = Math.round(cssHeight * dpr);
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
-      console.log({
-        devicePixelRatio: window.devicePixelRatio,
-        canvasBackingWidth: canvas.width,
-        canvasBackingHeight: canvas.height,
-        cssWidth: rect.width,
-        cssHeight: rect.height,
-      });
     }
 
     const scaleX = canvas.width / W;
@@ -1454,9 +1400,9 @@ const CarromMultiplayer: React.FC<Props> = ({
       ctx.setLineDash([]);
     }
 
-    // Aim Line & Power Arc
-    if (dragState === "dragging" && !isTurnActiveRef.current && !gameOver && striker && striker.active) {
-      const { sx, sy, ex, ey, power } = dragAim;
+    // Aim Line & Power Arc (reads live refs to avoid recreating rAF/ResizeObserver on pointermove)
+    if (dragStateRef.current === "dragging" && !isTurnActiveRef.current && !gameOver && striker && striker.active) {
+      const { sx, sy, ex, ey, power } = dragAimRef.current;
       const dx = sx - ex; const dy = sy - ey;
       const pullDist = Math.hypot(dx, dy);
       if (pullDist > 5) {
@@ -1550,14 +1496,24 @@ const CarromMultiplayer: React.FC<Props> = ({
     }
     if (!gameOver) rafRef.current = requestAnimationFrame(animate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dragState, dragAim, gameOver]);
+  }, [gameOver]);
 
   useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    const syncCanvasSize = () => {
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.round(rect.width) || W;
+      const h = Math.round(rect.height) || H;
+      const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+      canvasSizeRef.current = { w, h, dpr };
+    };
+    syncCanvasSize();
     rafRef.current = requestAnimationFrame(animate);
 
-    const canvas = canvasRef.current;
     if (canvas && typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => {
+        syncCanvasSize();
         if (rafRef.current) cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(animate);
       });
@@ -1610,7 +1566,7 @@ const CarromMultiplayer: React.FC<Props> = ({
     // Aim line always anchors to the fixed striker position
     dragStartRef.current = { x: striker.x, y: striker.y };
     currentAimRef.current = positionedOnBaseline ? { x: striker.x, y: striker.y } : { x, y };
-    setDragAim({ sx: striker.x, sy: striker.y, ex: currentAimRef.current.x, ey: currentAimRef.current.y, power: 0 });
+    dragAimRef.current = { sx: striker.x, sy: striker.y, ex: currentAimRef.current.x, ey: currentAimRef.current.y, power: 0 };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1626,7 +1582,7 @@ const CarromMultiplayer: React.FC<Props> = ({
     const sy = striker.y;
     const pullDist = Math.hypot(sx - x, sy - y);
     const power = Math.min(pullDist / 160, 1);
-    setDragAim({ sx, sy, ex: x, ey: y, power });
+    dragAimRef.current = { sx, sy, ex: x, ey: y, power };
   };
 
   const handlePointerUp = () => {
@@ -1688,6 +1644,7 @@ const CarromMultiplayer: React.FC<Props> = ({
     striker.vx = Math.cos(angle) * power * SHOT_MAX_SPEED;
     striker.vy = Math.sin(angle) * power * SHOT_MAX_SPEED;
     striker.trail = [];
+    playCarromStrike(power);
     isTurnActiveRef.current = true;
     turnFramesRef.current = 0;
     setIsTurnActive(true);
@@ -1818,15 +1775,17 @@ const CarromMultiplayer: React.FC<Props> = ({
   function cancelAim() {
     dragStateRef.current = "idle";
     setDragState("idle");
-    setDragAim({ sx: 0, sy: 0, ex: 0, ey: 0, power: 0 });
+    dragAimRef.current = { sx: 0, sy: 0, ex: 0, ey: 0, power: 0 };
   }
 
   function checkStrikerOverlap(): boolean {
     const striker = coinsRef.current.find((c) => c.type === "striker");
     if (!striker) return false;
+    // Match server isValidStrikerPlacement tolerance: (STRIKER_RADIUS + COIN_RADIUS + 1) * (500/600)
+    const serverBufferClient = CLIENT_SIZE / SERVER_SIZE;
     for (const c of coinsRef.current) {
       if (c.type === "striker" || !c.active || c.pocketing) continue;
-      if (Math.hypot(c.x - striker.x, c.y - striker.y) < striker.radius + c.radius) return true;
+      if (Math.hypot(c.x - striker.x, c.y - striker.y) < striker.radius + c.radius + serverBufferClient) return true;
     }
     return false;
   }
@@ -1840,8 +1799,10 @@ const CarromMultiplayer: React.FC<Props> = ({
 
   function formatTime(sec: number) {
     if (sec <= 0) return "TIME'S UP";
-    const s = Math.max(0, Math.min(30, sec));
-    return `00:${s.toString().padStart(2, "0")}`;
+    const clamped = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(clamped / 60);
+    const secs = clamped % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
 
   // ── Scores & Player Info ──────────────────────────────────────────────────
@@ -1855,6 +1816,7 @@ const CarromMultiplayer: React.FC<Props> = ({
   const myName = driverRef.current?.getPlayerName(mySeat) ?? playerNames[mySeat] ?? (readOnly ? "White" : "You");
   const oppName = driverRef.current?.getPlayerName(1 - mySeat) ?? playerNames[1 - mySeat] ?? (readOnly ? "Black" : "Opponent");
   const isWinner = !readOnly && winnerSeat === mySeat;
+  const isDrawResult = gameOver && winnerSeat === null;
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
 
   return (
@@ -1866,6 +1828,7 @@ const CarromMultiplayer: React.FC<Props> = ({
       stake={stake}
       onBack={onBack}
       isFullscreen
+      isGameOver={gameOver}
     >
       {/* ── Main Responsive Viewport Container ── */}
       <div className="w-full h-full flex flex-col lg:flex-row items-center justify-center gap-3 lg:gap-6 p-2 sm:p-4 overflow-hidden select-none max-w-[1600px] mx-auto">
@@ -1874,13 +1837,17 @@ const CarromMultiplayer: React.FC<Props> = ({
         {gameOver && (
           <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xl animate-in fade-in p-4">
             <div className="relative bg-slate-900/90 border border-white/10 rounded-3xl p-8 shadow-2xl flex flex-col items-center max-w-sm w-full overflow-hidden">
-              <div className={`absolute inset-0 rounded-3xl opacity-20 blur-2xl ${isWinner ? "bg-emerald-500" : "bg-rose-500"}`} />
+              <div className={`absolute inset-0 rounded-3xl opacity-20 blur-2xl ${isDrawResult ? "bg-amber-500" : isWinner || readOnly ? "bg-emerald-500" : "bg-rose-500"}`} />
               <div className="relative z-10 flex flex-col items-center gap-4 w-full">
-                <div className="text-6xl animate-bounce">{isWinner ? "🏆" : "💔"}</div>
-                <h2 className={`text-3xl font-black uppercase tracking-widest ${isWinner ? "text-emerald-400" : "text-rose-400"}`}>
-                  {isWinner ? "YOU WIN!" : "GAME OVER"}
+                <div className="text-6xl animate-bounce">{isDrawResult ? "🤝" : isWinner || readOnly ? "🏆" : "💔"}</div>
+                <h2 className={`text-3xl font-black uppercase tracking-widest ${isDrawResult ? "text-amber-400" : isWinner || readOnly ? "text-emerald-400" : "text-rose-400"}`}>
+                  {isDrawResult ? "MATCH DRAW" : readOnly ? "MATCH COMPLETE" : isWinner ? "YOU WIN!" : "GAME OVER"}
                 </h2>
-                {winnerSeat !== null && (
+                {isDrawResult ? (
+                  <p className="text-slate-300 text-xs font-bold uppercase tracking-wider">
+                    Match ended in a draw
+                  </p>
+                ) : winnerSeat !== null && (
                   <p className="text-slate-300 text-xs font-bold uppercase tracking-wider">
                     {winnerSeat === mySeat ? myName : oppName} won the match
                   </p>

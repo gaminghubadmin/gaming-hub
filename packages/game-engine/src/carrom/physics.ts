@@ -101,7 +101,7 @@ export function createInitialStriker(seat: number = 0): CarromStriker {
 }
 
 export function isValidStrikerPlacement(x: number, seat: number, coins: CarromCoin[] = []): boolean {
-  if (typeof x !== "number" || isNaN(x)) return false;
+  if (typeof x !== "number" || !Number.isFinite(x)) return false;
   // Allow striker center anywhere between the left circle center (BASE_LINE_X_START = 129)
   // and right circle center (BASE_LINE_X_END = 471), with 2px tolerance for float rounding.
   if (x < BASE_LINE_X_START - 2 || x > BASE_LINE_X_END + 2) return false;
@@ -259,7 +259,7 @@ export function checkCircleCollision(
 
   const isStriker = m1 === STRIKER_MASS || m2 === STRIKER_MASS;
   const restitution = isStriker ? 0.90 : 0.82;
-  const jImpulse = -(2 * m1 * m2 * dvn) / (m1 + m2) * restitution;
+  const jImpulse = -((1 + restitution) * m1 * m2 * dvn) / (m1 + m2);
 
   const newVx1 = vx1 + (jImpulse * nx) / m1;
   const newVy1 = vy1 + (jImpulse * ny) / m1;
@@ -483,7 +483,7 @@ export function simulatePhysics(
 
             if (dvn > 0) {
               const restitution = (b1.isStriker || b2.isStriker) ? 0.90 : 0.82;
-              const jImpulse = -(2 * b1.mass * b2.mass * dvn) / (b1.mass + b2.mass) * restitution;
+              const jImpulse = -((1 + restitution) * b1.mass * b2.mass * dvn) / (b1.mass + b2.mass);
 
               b1.vx += (jImpulse * nx) / b1.mass;
               b1.vy += (jImpulse * ny) / b1.mass;
@@ -663,14 +663,22 @@ export function checkWinCondition(
 
   const player0 = players.find((p) => p.seat === 0);
   const player1 = players.find((p) => p.seat === 1);
+  const queenCoveredByAnyone = player0?.queenCovered === true || player1?.queenCovered === true;
 
-  // Player 1 (seat 0, white) wins ONLY when whiteCoinsRemaining === 0 AND player0.queenCovered === true
-  if (whiteCoinsRemaining === 0 && player0?.queenCovered === true) {
+  // When both players have cleared all 9 of their own coins without anyone covering the Queen,
+  // no own coins remain to cover it — end cleanly as a draw instead of deadlocking forever.
+  if (whiteCoinsRemaining === 0 && blackCoinsRemaining === 0 && !queenCoveredByAnyone) {
+    return { winner: null, isDraw: true };
+  }
+
+  // Player 1 (seat 0, white) wins once all white coins are pocketed and the Queen is already covered
+  // (by either player, preventing a zombie board where White has 0 coins left after Black covered Queen).
+  if (whiteCoinsRemaining === 0 && queenCoveredByAnyone) {
     return { winner: 0, isDraw: false };
   }
 
-  // Player 2 (seat 1, black) wins ONLY when blackCoinsRemaining === 0 AND player1.queenCovered === true
-  if (blackCoinsRemaining === 0 && player1?.queenCovered === true) {
+  // Player 2 (seat 1, black) wins once all black coins are pocketed and the Queen is already covered.
+  if (blackCoinsRemaining === 0 && queenCoveredByAnyone) {
     return { winner: 1, isDraw: false };
   }
 

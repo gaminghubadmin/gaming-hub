@@ -68,12 +68,12 @@ export const CARROM_VISUAL_CONFIG = {
     ];
   },
 
-  // Striker placement limits (in 500 space: ±98, in 400 space: ±78)
+  // Striker placement limits matching server baseline (129..471 in 600 space => ±171 * scale)
   getStrikerRange: (w: number) => {
     const scale = w / 600;
     return {
-      min: -118 * scale,
-      max: 118 * scale,
+      min: -171 * scale,
+      max: 171 * scale,
     };
   },
 

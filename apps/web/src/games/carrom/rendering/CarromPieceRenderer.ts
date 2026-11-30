@@ -18,18 +18,54 @@ export interface RenderableCoin {
 }
 
 export class CarromPieceRenderer {
+  private static spriteCache = new Map<string, { canvas: HTMLCanvasElement; logicalSize: number }>();
+
+  private static getPieceSprite(
+    type: RenderableCoin["type"],
+    r: number,
+  ): { canvas: HTMLCanvasElement; logicalSize: number } | null {
+    if (typeof document === "undefined" || typeof document.createElement !== "function") {
+      return null;
+    }
+    const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const roundedR = Math.round(r * 4) / 4;
+    const key = `${type}:${roundedR}:${dpr}`;
+    const existing = this.spriteCache.get(key);
+    if (existing) return existing;
+
+    const pad = 4;
+    const logicalSize = (roundedR + pad) * 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(logicalSize * dpr);
+    canvas.height = Math.ceil(logicalSize * dpr);
+    const sctx = canvas.getContext("2d");
+    if (!sctx) return null;
+
+    sctx.scale(dpr, dpr);
+    this.drawCoinBody(sctx, logicalSize / 2, logicalSize / 2, roundedR, type, 0);
+
+    if (this.spriteCache.size >= 32) {
+      this.spriteCache.clear();
+    }
+    const entry = { canvas, logicalSize };
+    this.spriteCache.set(key, entry);
+    return entry;
+  }
+
   /**
    * Draw an individual 3D Carrom piece (Ivory, Ebony, Queen, or Striker)
    * with directional lighting, physical edge thickness, rotating notches, and contact shadow.
+   * Uses a cached offscreen sprite per (type, radius, dpr) to avoid per-frame gradient allocations.
    */
   public static drawCoin(
     ctx: CanvasRenderingContext2D,
     coin: RenderableCoin,
-    isCurrentShooterWhite: boolean,
-    isMyTurn: boolean,
-    isTurnActive: boolean
+    _isCurrentShooterWhite: boolean,
+    _isMyTurn: boolean,
+    _isTurnActive: boolean
   ): void {
     const { x, y, radius: r, type } = coin;
+    const sprite = this.getPieceSprite(type, r);
 
     if (coin.pocketing) {
       ctx.save();
@@ -43,31 +79,35 @@ export class CarromPieceRenderer {
       ctx.arc(0, 3, r * 0.95, 0, Math.PI * 2);
       ctx.fill();
 
-      this.drawCoinBody(ctx, 0, 0, r, type, isCurrentShooterWhite, isMyTurn, isTurnActive, coin);
+      if (sprite) {
+        ctx.rotate(coin.spin || 0);
+        const half = sprite.logicalSize / 2;
+        ctx.drawImage(sprite.canvas, -half, -half, sprite.logicalSize, sprite.logicalSize);
+      } else {
+        this.drawCoinBody(ctx, 0, 0, r, type, coin.spin || 0);
+      }
       ctx.restore();
       return;
     }
 
     // ── Realistic 3D Directional Contact Drop Shadow (Top-Left Light Source) ──
-    const transform = ctx.getTransform();
-    const scaleX = transform.a || 1;
-    const scaleY = transform.d || 1;
-    const logicalW = ctx.canvas.width / scaleX;
-    const logicalH = ctx.canvas.height / scaleY;
-    const scale = logicalW / 600;
-    const sm = 33 * scale;
-    const drawX = Math.max(sm + r, Math.min(logicalW - sm - r, x));
-    const drawY = Math.max(sm + r, Math.min(logicalH - sm - r, y));
-
-    ctx.save();
     const shadowOffset = type === "striker" ? 3.8 : 2.6;
     ctx.fillStyle = "rgba(12, 6, 2, 0.42)";
     ctx.beginPath();
-    ctx.arc(drawX + shadowOffset * 0.75, drawY + shadowOffset, r, 0, Math.PI * 2);
+    ctx.arc(x + shadowOffset * 0.75, y + shadowOffset, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
 
-    this.drawCoinBody(ctx, drawX, drawY, r, type, isCurrentShooterWhite, isMyTurn, isTurnActive, coin);
+    if (sprite) {
+      ctx.save();
+      ctx.translate(x, y);
+      if (coin.spin) ctx.rotate(coin.spin);
+      const half = sprite.logicalSize / 2;
+      ctx.drawImage(sprite.canvas, -half, -half, sprite.logicalSize, sprite.logicalSize);
+      ctx.restore();
+      return;
+    }
+
+    this.drawCoinBody(ctx, x, y, r, type, coin.spin || 0);
   }
 
   private static drawCoinBody(
@@ -76,14 +116,11 @@ export class CarromPieceRenderer {
     y: number,
     r: number,
     type: string,
-    isCurrentShooterWhite: boolean,
-    isMyTurn: boolean,
-    isTurnActive: boolean,
-    coin: RenderableCoin
+    spin: number,
   ): void {
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(coin.spin || 0);
+    if (spin) ctx.rotate(spin);
 
     const { colors } = CARROM_VISUAL_CONFIG;
 

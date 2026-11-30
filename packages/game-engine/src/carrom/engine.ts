@@ -18,7 +18,6 @@ import {
   createInitialStriker,
   isValidStrikerPlacement,
   simulatePhysics,
-  calculateScore,
   checkWinCondition,
   returnOneOwnCoin,
   placeCoinSafelyNearCenter,
@@ -54,6 +53,8 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     } as unknown as import("@gaming-hub/shared").JsonObject;
   }
 
+  private readonly turnDurationMs: number;
+
   constructor(players: EnginePlayer[], rng?: RandomSource, options?: CarromEngineOptions) {
     const turnTimer = options?.turnTimer ?? { turnDurationMs: 30000, warningThresholdMs: 10000 };
     const matchTimer = options?.matchTimer ?? { matchDurationMs: 600000, warningThresholdMs: 30000 };
@@ -66,6 +67,14 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
       enableRematch: options?.enableRematch ?? true,
       now: options?.now,
     });
+    this.turnDurationMs = turnTimer.turnDurationMs;
+    if (this.state.turnStartedAt != null) {
+      this.state.turnExpiresAt = this.state.turnStartedAt + this.turnDurationMs;
+    }
+  }
+
+  private getTurnDurationMs(state?: CarromState): number {
+    return state?.turnTimerConfig?.turnDurationMs ?? this.turnDurationMs ?? 30000;
   }
 
   /**
@@ -96,11 +105,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
   }
 
   protected onTurnTimerExpired(seat: number, state: CarromState): EngineActionResult<CarromState> {
-    console.log("[CARROM TIMER] TURN_TIMEOUT", {
-      turnNumber: state.turnNumber,
-      playerId: state.currentTurnPlayerId,
-    });
-
     const next = this.cloneState(state);
     const player = next.players.find(p => p.seat === seat);
     if (player) {
@@ -128,18 +132,17 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
       events.push({ type: "queen-returned", seat, reason: "cover-timeout" });
     }
 
-    // Turn timeout: cancel positioning, reset striker for next player, start 30s timer.
+    // Turn timeout: cancel positioning, reset striker for next player, start turn timer.
     // Carrom matches never auto-forfeit; the turn simply passes to the opponent.
     const now = this.now();
     const nextSeat = seat === 0 ? 1 : 0;
     const nextPlayerId = this.players.find(p => p.seat === nextSeat)?.userId ?? `seat-${nextSeat}`;
-    const prevPlayerId = state.currentTurnPlayerId;
     next.turnNumber++;
     next.currentSeat = nextSeat;
     next.currentTurnPlayerId = nextPlayerId;
     next.turnStartedAt = now;
     next.turnStartedAtMs = now;
-    next.turnExpiresAt = now + 30000;
+    next.turnExpiresAt = now + this.getTurnDurationMs(next);
     next.isShotInProgress = false;
     next.strikerPlacementPhase = true;
     next.strikerPlacementSeat = nextSeat;
@@ -147,18 +150,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     next.lastTrajectory = null;
     next.strikerAtShotStart = null;
     next.queenOnBoard = next.queenState === "ON_BOARD" && next.coins.some(c => !c.pocketed && c.type === "queen");
-
-    console.log("[CARROM TIMER] TURN_CHANGED", {
-      previousPlayerId: prevPlayerId,
-      nextPlayerId,
-      turnNumber: next.turnNumber,
-    });
-    console.log("[CARROM TIMER] TURN_STARTED", {
-      turnNumber: next.turnNumber,
-      playerId: nextPlayerId,
-      startedAt: next.turnStartedAt,
-      expiresAt: next.turnExpiresAt,
-    });
 
     events.push({ type: "turn-timeout", seat, nextSeat, turnNumber: next.turnNumber });
 
@@ -199,19 +190,7 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     const now = this.now();
     const currentTurnPlayerId = this.players.find(p => p.seat === 0)?.userId ?? "seat-0";
     const turnStartedAt = now;
-    const turnExpiresAt = now + 30000;
-
-    console.log("[CARROM TIMER] TURN_STARTED", {
-      turnNumber: 1,
-      playerId: currentTurnPlayerId,
-      startedAt: turnStartedAt,
-      expiresAt: turnExpiresAt,
-    });
-
-    console.log("[CarromEngine] INITIAL_MATCH_STATE created", {
-      totalCoins: coins.length,
-      coins: coins.map(c => ({ id: c.id, type: c.type, x: Math.round(c.x), y: Math.round(c.y) })),
-    });
+    const turnExpiresAt = now + this.getTurnDurationMs();
 
     return {
       coins,
@@ -245,7 +224,7 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
         if (state.isShotInProgress) return "Shot in progress";
         const now = this.now();
         if (state.turnExpiresAt && now > state.turnExpiresAt + 1000) return "Turn expired";
-        if (typeof action.x !== "number") return "Invalid x coordinate";
+        if (typeof action.x !== "number" || !Number.isFinite(action.x)) return "Invalid x coordinate";
         if (!isValidStrikerPlacement(action.x, seat, state.coins)) return "Invalid striker placement position";
         return null;
       }
@@ -257,7 +236,14 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
         if (state.turnExpiresAt && now > state.turnExpiresAt + 1000) return "Turn expired";
         if (state.striker.pocketed) return "Striker was pocketed, place again";
         if (!state.striker.placed && action.x === undefined) return "Place the striker first";
-        if (typeof action.angle !== "number" || typeof action.power !== "number") return "Invalid strike parameters";
+        if (
+          typeof action.angle !== "number" ||
+          !Number.isFinite(action.angle) ||
+          typeof action.power !== "number" ||
+          !Number.isFinite(action.power)
+        ) {
+          return "Invalid strike parameters";
+        }
         if (action.power < 0 || action.power > 1) return "Power must be between 0 and 1";
         // Math.atan2 returns [-π, π]; after seat-1 flip it can reach [-2π, 2π]
         if (Math.abs(action.angle) > Math.PI * 2) return "Angle must be between -2π and 2π";
@@ -348,13 +334,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     const next = this.cloneState(state);
     const player = next.players.find((p) => p.seat === seat)!;
 
-    const remaining = Math.max(0, (next.turnExpiresAt ?? (next.turnStartedAtMs ? next.turnStartedAtMs + 30000 : now + 30000)) - now);
-    console.log("[CARROM TIMER] SHOT_ACCEPTED", {
-      turnNumber: next.turnNumber,
-      playerId: next.currentTurnPlayerId,
-      remaining,
-    });
-
     next.isShotInProgress = true;
 
     if (action.x !== undefined) {
@@ -378,25 +357,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     );
 
     next.lastTrajectory = keyframes;
-
-    console.log("[CarromEngine] SHOT_START_WORLD", {
-      shotId: now,
-      shooterSeat: seat,
-      strikerStartWorld: next.strikerAtShotStart,
-      power: action.power,
-      angle: action.angle,
-    });
-    console.log("[CarromEngine] SHOT_KEYFRAMES_WORLD", {
-      shotId: now,
-      totalKeyframes: keyframes.length,
-      firstKeyframe: keyframes[0],
-      lastKeyframe: keyframes[keyframes.length - 1],
-    });
-    console.log("[CarromEngine] SHOT_RESULT_WORLD", {
-      shotId: now,
-      pocketedCoins: pocketedCoins.map((c) => ({ id: c.id, type: c.type, x: c.x, y: c.y })),
-      pocketedStriker,
-    });
 
     events.push({
       type: "carrom:shot-start",
@@ -443,36 +403,15 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     next.striker.vy = 0;
 
     const playerColor: CoinType = seat === 0 ? "white" : "black";
-    const result = calculateScore(pocketedCoins, playerColor);
-    const opponentSeat = seat === 0 ? 1 : 0;
-    const opponentPlayer = next.players.find((p) => p.seat === opponentSeat);
 
     const queenPocketedThisShot = pocketedCoins.some((c) => c.type === "queen");
     const ownCoinPocketedThisShot = pocketedCoins.some((c) => c.type === playerColor);
-    const queenCoveredThisShot = queenPocketedThisShot && ownCoinPocketedThisShot;
-
-    console.log("[CARROM] QUEEN_RESULT", {
-      seat,
-      pocketedCoins: pocketedCoins.map((c) => ({
-        id: c.id,
-        type: c.type,
-        pocketed: c.pocketed,
-      })),
-      playerColor,
-      queenPocketedThisShot,
-      ownCoinPocketedThisShot,
-      queenCoveredThisShot,
-      queenStateBefore: next.queenState,
-      pendingQueenOwnerBefore: next.pendingQueenOwner,
-      result,
-    });
 
     if (foul) {
       player.fouls++;
       events.push({ type: "foul", seat, reason: "striker-pocketed" });
       const returned = returnOneOwnCoin(next.coins, seat);
       if (returned) {
-        player.score = Math.max(0, player.score - 1);
         events.push({ type: "coin-returned", seat, coinId: returned.id, coinType: returned.type });
       }
 
@@ -501,7 +440,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
       player.queenCovered = true;
       queenPocketed = true;
       queenCovered = true;
-      player.score = Math.min(9, player.score + result.score);
       const queenCoin = next.coins.find((c) => c.type === "queen");
       if (queenCoin) {
         queenCoin.pocketed = true;
@@ -540,7 +478,6 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
       player.queenCovered = true;
       queenPocketed = true;
       queenCovered = true;
-      player.score = Math.min(9, player.score + result.score);
       const queenCoin = next.coins.find((c) => c.type === "queen");
       if (queenCoin) {
         queenCoin.pocketed = true;
@@ -567,20 +504,40 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
         placeCoinSafelyNearCenter(queenCoin, next.coins);
       }
       events.push({ type: "queen-returned", seat, reason: "cover-failed" });
-      player.score = Math.min(9, player.score + result.score);
       earnedExtraTurn = false;
     } else if (ownCoinPocketedThisShot) {
       // 5. Normal own coin pocketed
-      player.score = Math.min(9, player.score + result.score);
       earnedExtraTurn = true;
     } else {
       // 6. Normal miss / opponent coin only
-      player.score = Math.min(9, player.score + result.score);
       earnedExtraTurn = false;
     }
 
-    if (opponentPlayer && result.opponentScore > 0) {
-      opponentPlayer.score = Math.min(9, opponentPlayer.score + result.opponentScore);
+    // Prevent clearing the last own coin while the Queen is still uncovered on the board:
+    // return 1 own coin to center so the player still has a coin available to cover the Queen.
+    if (next.queenState === "ON_BOARD") {
+      for (const p of next.players) {
+        const remaining = next.coins.filter((c) => !c.pocketed && c.type === p.color).length;
+        if (remaining === 0) {
+          const returned = returnOneOwnCoin(next.coins, p.seat);
+          if (returned) {
+            events.push({
+              type: "coin-returned",
+              seat: p.seat,
+              coinId: returned.id,
+              coinType: returned.type,
+              reason: "queen-must-be-covered",
+            });
+            if (p.seat === seat) earnedExtraTurn = false;
+          }
+        }
+      }
+    }
+
+    // Reconcile scores strictly from authoritative pocketed coins on the board so
+    // striker fouls + multi-coin shots can never desync player.score from the table.
+    for (const p of next.players) {
+      p.score = Math.min(9, next.coins.filter((c) => c.type === p.color && c.pocketed).length);
     }
 
     for (const coin of pocketedCoins) {
@@ -646,41 +603,16 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
                   : "NOTHING_POCKETED";
 
       const nextPlayerId = this.players.find((p) => p.seat === nextSeat)?.userId ?? `seat-${nextSeat}`;
-      const prevPlayerId = next.currentTurnPlayerId;
 
       next.currentSeat = nextSeat;
       next.currentTurnPlayerId = nextPlayerId;
       next.turnStartedAt = now;
       next.turnStartedAtMs = now;
-      next.turnExpiresAt = now + 30000;
+      next.turnExpiresAt = now + this.getTurnDurationMs(next);
       next.isShotInProgress = false;
       next.strikerPlacementPhase = true;
       next.strikerPlacementSeat = nextSeat;
       next.striker = createInitialStriker(nextSeat);
-
-      console.log("[CARROM] TURN_DECISION", {
-        shotSeat: seat,
-        turnNumber: next.turnNumber,
-        ownCoinPocketed,
-        queenPocketed: queenPocketedThisShot,
-        queenCovered,
-        queenReturned,
-        foul,
-        earnedExtraTurn,
-        nextSeat,
-      });
-
-      console.log("[CARROM TIMER] TURN_CHANGED", {
-        previousPlayerId: prevPlayerId,
-        nextPlayerId,
-        turnNumber: next.turnNumber,
-      });
-      console.log("[CARROM TIMER] TURN_STARTED", {
-        turnNumber: next.turnNumber,
-        playerId: nextPlayerId,
-        startedAt: next.turnStartedAt,
-        expiresAt: next.turnExpiresAt,
-      });
 
       events.push({
         type: "turn-change",

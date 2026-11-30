@@ -1,17 +1,21 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
-import { Coins } from 'lucide-react';
+import { Trophy } from 'lucide-react';
 import { GameWrapper } from '../../components/GameWrapper';
 import confetti from 'canvas-confetti';
 import toast from 'react-hot-toast';
 import { useGameLoop } from '../shared/hooks/useGameLoop';
-import { MultiplayerMatchPanel } from '../shared/components/MultiplayerMatchPanel';
 import { useMultiplayerStore } from '../../store/multiplayerStore';
-import CarromMultiplayerDriver, { type CarromRemoteState } from './CarromMultiplayerDriver';
-import { POCKET_CAPTURE_RADIUS, type CarromCoin, type CarromStriker, type CarromPlayer } from '@gaming-hub/game-engine';
+import { POCKET_CAPTURE_RADIUS } from '@gaming-hub/game-engine';
 import CarromMultiplayer from './CarromMultiplayer';
 import { CarromBoardRenderer } from './rendering/CarromBoardRenderer';
 import { CarromPieceRenderer } from './rendering/CarromPieceRenderer';
-import { CarromEffectsRenderer } from './rendering/CarromEffectsRenderer';
+import {
+  playCarromStrike,
+  playCarromCoinHit,
+  playCarromPocket,
+  playCarromFoul,
+  playCarromWin,
+} from './carromSound';
 
 interface CarromGameProps {
   mode: 'ai' | 'multiplayer';
@@ -87,6 +91,7 @@ const POCKET_CAPTURE = POCKET_CAPTURE_RADIUS * (BOARD_WIDTH / 600);
 
 const STRIKER_START_X = BOARD_WIDTH / 2;
 const STRIKER_START_Y = BOARD_HEIGHT - 62;
+const AI_STRIKER_Y = 62; // Matches top rendered baseline track (93 * 400 / 600)
 // Realistic carrom speed: full-power shot at ~18 canvas-px/frame (≈1080 px/s at 60fps)
 // This produces a satisfying 0.8-2 second shot duration with proper friction decay
 const SHOT_MAX_SPEED = 18;
@@ -98,28 +103,40 @@ const STRIKER_POS_MIN = -114;
 const STRIKER_POS_MAX = 114;
 const PLACEMENT_CLEARANCE = 23.33;
 
-function mapServerToLocal(
-  x: number,
-  y: number,
-  vx: number,
-  vy: number,
-  mySeat: number | null
-): { x: number; y: number; vx: number; vy: number } {
-  const scale = BOARD_WIDTH / 600;
-  if (mySeat === 1) {
-    return {
-      x: (600 - x) * scale,
-      y: (600 - y) * scale,
-      vx: -vx * scale,
-      vy: -vy * scale,
-    };
-  }
-  return {
-    x: x * scale,
-    y: y * scale,
-    vx: vx * scale,
-    vy: vy * scale,
+/** Place a returned coin (Queen or due-owed) near board center without overlapping active pieces. */
+function placeLocalCoinSafelyNearCenter(coin: LocalCoin, coins: LocalCoin[]): void {
+  const cx = BOARD_WIDTH / 2;
+  const cy = BOARD_HEIGHT / 2;
+  const isClear = (x: number, y: number): boolean => {
+    for (const other of coins) {
+      if (other === coin || !other.active || other.type === 'striker') continue;
+      if (Math.hypot(other.x - x, other.y - y) < coin.radius + other.radius + 1.5) {
+        return false;
+      }
+    }
+    return true;
   };
+
+  if (isClear(cx, cy)) {
+    coin.x = cx;
+    coin.y = cy;
+    return;
+  }
+
+  for (let r = 14; r <= 72; r += 10) {
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI * 2) / 12;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (isClear(x, y)) {
+        coin.x = x;
+        coin.y = y;
+        return;
+      }
+    }
+  }
+  coin.x = cx;
+  coin.y = cy;
 }
 
 function createInitialCoins(): LocalCoin[] {
@@ -204,9 +221,9 @@ function createInitialCoins(): LocalCoin[] {
   return coins;
 }
 
-const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
+const CarromAI: React.FC<CarromGameProps> = ({ stake, onBack }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [score, setScore] = useState({ white: 0, black: 0 });
+  const [, setScore] = useState({ white: 0, black: 0 });
   
   const [dragState, setDragState] = useState<'idle' | 'dragging_striker' | 'dragging'>('idle');
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
@@ -219,10 +236,10 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
   const [showRules, setShowRules] = useState(true);
   const [isTurnActive, setIsTurnActive] = useState(false);
   const [currentPlayer, setCurrentPlayer] = useState<'player' | 'ai'>('player');
-  const [aiThinking, setAiThinking] = useState(false);
-  const [uiTrigger, setUiTrigger] = useState(0);
-  // Multiplayer queen state driven by the server (two-shot cover rule).
-  const [queenStatus, setQueenStatus] = useState<'unpocketed' | 'pocketed_needs_cover' | 'covered'>('unpocketed');
+  const [, setAiThinking] = useState(false);
+  const [, setUiTrigger] = useState(0);
+  const [aiWinner, setAiWinner] = useState<'player' | 'ai' | 'draw' | null>(null);
+  const canvasSizeRef = useRef({ w: BOARD_WIDTH, h: BOARD_HEIGHT, dpr: 1 });
   
   const coinsRef = useRef<LocalCoin[]>(createInitialCoins());
   const rulesRef = useRef({
@@ -234,26 +251,9 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
   const floatingPopsRef = useRef<Array<{ id: number; text: string; color: string; x: number; y: number; opacity: number; scale: number }>>([]);
   const pocketRipplesRef = useRef<Array<{ id: number; x: number; y: number; radius: number; maxRadius: number; opacity: number; color: string }>>([]);
 
-  const mySeat = useMultiplayerStore(s => s.mySeat);
-  const room = useMultiplayerStore(s => s.room);
-  const remoteGameState = useMultiplayerStore(s => s.gameState) as any;
-  const currentSeatFromServer = remoteGameState?.currentSeat;
-
-  // Ref so the game-loop closure always reads the latest seat without re-creating renderBoard
-  const mySeatRef = useRef<number | null>(null);
-  // Sync immediately (not just via useEffect) so applyServerState always has the correct seat
-  mySeatRef.current = mySeat;
-
-  const driverRef = useRef<CarromMultiplayerDriver | null>(null);
-
-  const isMyTurn = mode === 'multiplayer'
-    ? (mySeat !== null && mySeat !== undefined && currentSeatFromServer !== undefined 
-        ? Number(currentSeatFromServer) === Number(mySeat)
-        : (driverRef.current ? driverRef.current.isMyTurn() : (currentPlayer === 'player')))
-    : (currentPlayer === 'player');
+  const isMyTurn = currentPlayer === 'player';
 
   // True when the striker (at its current slider position) overlaps an active coin.
-  // Mirrors the server's placement validation so the client can warn before confirming.
   const strikerOverlapsCoin = (): boolean => {
     const striker = coinsRef.current.find(c => c.type === 'striker');
     if (!striker) return false;
@@ -265,300 +265,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
   };
   const placementOverlapping = isMyTurn && !isTurnActive && strikerOverlapsCoin();
 
-  const pendingServerStateRef = useRef<CarromRemoteState | null>(null);
-  const lastAnimatedActionAtRef = useRef<number | null>(null);
-  // Throttle slider-tick place-striker sends so a fast drag doesn't flood the
-  // server with actions (which rate limits reject, stalling the turn).
-  const lastPlaceSendAtRef = useRef(0);
-  const isTurnActiveRef = useRef(false);
-  useEffect(() => { isTurnActiveRef.current = isTurnActive; }, [isTurnActive]);
-
-  const hasInitializedCoinsRef = useRef(false);
-  // Guard: count frames since isTurnActive became true.
-  // Prevents the game-loop from triggering turn-end on the very first frame when
-  // isTurnActive just flipped to true but coins haven't received velocity yet.
-  const turnActiveFramesRef = useRef(0);
-
-  const applyServerState = useCallback((state: CarromRemoteState) => {
-    // Always read directly from store for seat — never fall back to 0, as seat 0 is a valid seat
-    // and defaulting to it for seat-1 players causes inverted turn calculation.
-    const currentSeat = mySeatRef.current ?? useMultiplayerStore.getState().mySeat;
-    if (currentSeat === null || currentSeat === undefined) {
-      console.warn('[CarromGame] applyServerState called before mySeat is known, skipping');
-      return;
-    }
-
-    if (!hasInitializedCoinsRef.current) {
-      hasInitializedCoinsRef.current = true;
-      const mappedCoins: LocalCoin[] = state.coins.map(c => {
-        const rawType = c.type as string;
-        const pos = mapServerToLocal(c.x, c.y, c.vx, c.vy, currentSeat);
-        return {
-          id: c.id,
-          type: rawType === 'striker' ? 'striker' : rawType === 'queen' ? 'queen' : (c.type as CoinType),
-          x: pos.x,
-          y: pos.y,
-          vx: pos.vx,
-          vy: pos.vy,
-          radius: rawType === 'queen' ? 10 : rawType === 'striker' ? 11 : 9,
-          mass: rawType === 'striker' ? 2.5 : 1,
-          color: rawType === 'queen' ? '#dc2626' : rawType === 'white' ? '#ffffff' : '#09090b',
-          active: !c.pocketed,
-          angle: 0,
-          trail: [] as Array<{ x: number; y: number }>
-        };
-      });
-
-      if (state.striker) {
-        const pos = mapServerToLocal(state.striker.x, state.striker.y, 0, 0, currentSeat);
-        mappedCoins.push({
-          id: 'striker',
-          type: 'striker',
-          x: pos.x,
-          y: pos.y,
-          vx: 0,
-          vy: 0,
-          radius: 11,
-          mass: 2.5,
-          color: '#0284c7',
-          active: !state.striker.pocketed,
-          angle: 0,
-          trail: [] as Array<{ x: number; y: number }>
-        });
-      }
-      coinsRef.current = mappedCoins;
-    } else {
-      // Board already populated — update coin positions & pocketed flags to match server ground truth!
-      for (const localCoin of coinsRef.current) {
-        if (localCoin.type === 'striker') continue;
-        const serverCoin = state.coins?.find((c: any) => c.id === localCoin.id);
-        if (serverCoin) {
-          if (serverCoin.pocketed) {
-            if (localCoin.active && !localCoin.pocketing) {
-              // Find nearest pocket to localCoin for smooth drop-in animation
-              let nearestPocket = POCKETS[0];
-              let minDist = Infinity;
-              for (const p of POCKETS) {
-                const d = Math.hypot(localCoin.x - p.x, localCoin.y - p.y);
-                if (d < minDist) {
-                  minDist = d;
-                  nearestPocket = p;
-                }
-              }
-              if (minDist < 60) {
-                localCoin.pocketing = {
-                  pocketX: nearestPocket.x,
-                  pocketY: nearestPocket.y,
-                  scale: 1.0,
-                  opacity: 1.0,
-                };
-                localCoin.vx = 0;
-                localCoin.vy = 0;
-              } else {
-                localCoin.active = false;
-                localCoin.vx = 0;
-                localCoin.vy = 0;
-              }
-            } else if (!localCoin.pocketing) {
-              localCoin.active = false;
-            }
-          } else {
-            // Active coin — update position to match server ground truth!
-            localCoin.active = true;
-            localCoin.pocketing = undefined;
-            const pos = mapServerToLocal(serverCoin.x, serverCoin.y, 0, 0, currentSeat);
-            localCoin.x = pos.x;
-            localCoin.y = pos.y;
-            localCoin.vx = 0;
-            localCoin.vy = 0;
-          }
-        }
-      }
-
-      // Reset striker for current turn (position reflects the server-confirmed placement)
-      const isMyTurn = state.currentSeat === currentSeat;
-      const striker = coinsRef.current.find(c => c.type === 'striker');
-      if (striker) {
-        const sx = state.striker?.x;
-        striker.x = sx !== undefined ? mapServerToLocal(sx, 0, 0, 0, currentSeat).x : BOARD_WIDTH / 2;
-        striker.y = isMyTurn ? STRIKER_START_Y : 62;
-        striker.vx = 0;
-        striker.vy = 0;
-        striker.active = !state.striker?.pocketed;
-      }
-      setStrikerPos(Math.round(Math.max(STRIKER_POS_MIN, Math.min(STRIKER_POS_MAX, (striker?.x ?? BOARD_WIDTH / 2) - BOARD_WIDTH / 2))));
-    }
-
-    const myPlayer = state.players.find(p => p.seat === currentSeat);
-    const opponentPlayer = state.players.find(p => p.seat !== currentSeat);
-    setScore({
-      white: currentSeat === 0 ? (myPlayer?.score ?? 0) : (opponentPlayer?.score ?? 0),
-      black: currentSeat === 1 ? (myPlayer?.score ?? 0) : (opponentPlayer?.score ?? 0)
-    });
-
-    // Queen cover state comes from the server (two-shot cover rule).
-    setQueenStatus(
-      myPlayer?.queenCovered
-        ? 'covered'
-        : myPlayer?.queenPocketed
-          ? 'pocketed_needs_cover'
-          : 'unpocketed',
-    );
-
-    // NOTE: applyServerState is called in TWO situations:
-    //   1. When no animation is running (state update arrives outside a shot)
-    //   2. At the END of the game-loop when animation finishes
-    // In case 2 the caller already sets currentPlayer/strikerPhase AFTER this call,
-    // so setting them here is also safe — the caller will immediately overwrite with
-    // identical values derived from the same state.
-    const isMyTurn = state.currentSeat === currentSeat;
-    setCurrentPlayer(isMyTurn ? 'player' : 'ai');
-    setStrikerPhase(state.strikerPlacementPhase ? 'positioning' : 'aiming');
-
-    if (state.finished) setGameOver(true);
-    setUiTrigger(t => t + 1);
-  }, []);
-
-  // Stable driver identity: only re-create when the seat assignment changes.
-  // Room updates (timers, readiness, etc.) must NOT tear down the driver.
   useEffect(() => {
-    if (mode !== 'multiplayer') return;
-    // Wait until we have a valid seat assignment
-    if (mySeat == null) return;
-
-    mySeatRef.current = mySeat;
-
-    // Stop any existing driver before creating a new one
-    if (driverRef.current) {
-      driverRef.current.stop();
-      driverRef.current = null;
-    }
-
-    const names = (room?.players ?? [])
-      .slice()
-      .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
-      .map(p => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
-
-    const driver = new CarromMultiplayerDriver(mySeat, names);
-    driverRef.current = driver;
-
-    driver.onStateUpdate = (state: CarromRemoteState) => {
-      const currentSeat = mySeatRef.current;
-      if (currentSeat === null || currentSeat === undefined) return;
-
-      const lastAction = state.lastAction as { type?: string; angle?: number; power?: number } | null;
-      const lastActionAt = state.lastActionAtMs ?? null;
-
-      console.log('[CarromGame] STATE UPDATE - mySeat:', currentSeat,
-        '| serverCurrentSeat:', state.currentSeat,
-        '| lastActionSeat:', state.lastActionSeat,
-        '| strikerPlacementPhase:', state.strikerPlacementPhase);
-
-      const isNewStrike =
-        lastAction?.type === 'strike' &&
-        lastActionAt !== null &&
-        lastActionAt !== lastAnimatedActionAtRef.current;
-
-      if (isNewStrike) {
-        lastAnimatedActionAtRef.current = lastActionAt;
-        pendingServerStateRef.current = state;
-
-        // Synchronize all coins to state.coins BEFORE starting shot animation!
-        for (const localCoin of coinsRef.current) {
-          if (localCoin.type === 'striker') continue;
-          const serverCoin = state.coins?.find((c: any) => c.id === localCoin.id);
-          if (serverCoin && !serverCoin.pocketed) {
-            localCoin.active = true;
-            localCoin.pocketing = undefined;
-            const pos = mapServerToLocal(serverCoin.x, serverCoin.y, 0, 0, currentSeat);
-            localCoin.x = pos.x;
-            localCoin.y = pos.y;
-            localCoin.vx = 0;
-            localCoin.vy = 0;
-          }
-        }
-
-        if (state.lastActionSeat !== currentSeat) {
-          // Opponent shot — animate using striker velocity; let collision physics scatter coins.
-          const angle = lastAction.angle ?? 0;
-          const power = lastAction.power ?? 1;
-
-          const CLIENT_MAX_SPEED = SHOT_MAX_SPEED;
-          const forceMagnitude = power * CLIENT_MAX_SPEED;
-
-          // Seat 1 sees the board rotated 180°, so flip the angle
-          const localAngle = currentSeat === 1 ? angle + Math.PI : angle;
-
-          const striker = coinsRef.current.find(c => c.type === 'striker');
-          if (striker) {
-            if (state.striker) {
-              const pos = mapServerToLocal(state.striker.x, state.striker.y, 0, 0, currentSeat);
-              striker.x = pos.x;
-              striker.y = pos.y;
-            }
-            striker.vx = Math.cos(localAngle) * forceMagnitude;
-            striker.vy = Math.sin(localAngle) * forceMagnitude;
-          }
-
-          setIsTurnActive(true);
-        } else {
-          // Local player shot: local animation already in progress
-          setIsTurnActive(true);
-        }
-        return;
-      }
-
-      if (isTurnActiveRef.current) {
-        pendingServerStateRef.current = state;
-        return;
-      }
-
-      applyServerState(state);
-    };
-
-    driver.onCoinPocketed = () => {
-      // Coin pocketed - celebration confetti blast removed
-    };
-
-    driver.onFoul = (reason: string) => {
-      toast.error(`Foul: ${reason}`, { id: 'foul' });
-    };
-
-    driver.onCoinReturned = (_coinId: string, coinType: string) => {
-      toast(`${coinType === 'queen' ? 'Queen' : 'Coin'} returned to the board (striker foul penalty)`, { id: 'coin-returned' });
-    };
-
-    driver.onQueenReturned = (reason: string) => {
-      toast(
-        reason === 'foul'
-          ? 'Queen returned: the foul forfeits the pending cover'
-          : 'Failed to cover the queen - it returns to the board',
-        { id: 'queen-returned' },
-      );
-    };
-
-    driver.onWin = (winnerSeat: number) => {
-      setGameOver(true);
-      if (winnerSeat === mySeatRef.current) confetti({ particleCount: 100 });
-    };
-
-    // onTurnEnd is intentionally a no-op here.
-    // Turn updates are driven exclusively by the game-loop once animation settles.
-    driver.onTurnEnd = (_nextSeat: number) => { /* handled in game-loop */ };
-
-    driver.start();
-
-    return () => {
-      driver.stop();
-      driverRef.current = null;
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, mySeat, applyServerState]); // ← intentionally excludes `room` to avoid restarting on room updates
-
-
-  useEffect(() => {
-    if (gameOver || mode === 'multiplayer') return;
-    
     if (gameOver || isTurnActive || showRules || currentPlayer !== 'ai') return;
     
     setAiThinking(true);
@@ -567,97 +274,145 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       const coins = coinsRef.current;
       const blackCoins = coins.filter(c => c.type === 'black' && c.active);
       const queen = coins.find(c => c.type === 'queen' && c.active);
-      const blacks = blackCoins.length <= 1 && queen ? [queen] : blackCoins;
+      const needsQueenFirst = rulesRef.current.queenStatus === 'unpocketed' && blackCoins.length <= 1 && queen;
+      const targets = needsQueenFirst ? [queen] : (queen && blackCoins.length <= 3 ? [...blackCoins, queen] : blackCoins);
       const striker = coins.find(c => c.type === 'striker');
       
-      if (!striker || blacks.length === 0) {
+      if (!striker || targets.length === 0) {
         setAiThinking(false);
         setCurrentPlayer('player');
         setTimeLeft(20);
         return;
       }
 
-      let bestTarget = blacks[0];
-      let bestPocket = POCKETS[0];
+      // Evaluate each (target, pocket) pair with line-of-sight obstruction & cut-angle penalties
+      const countPathBlockers = (x1: number, y1: number, x2: number, y2: number, ignoreId: string): number => {
+        const segDx = x2 - x1;
+        const segDy = y2 - y1;
+        const segLenSq = segDx * segDx + segDy * segDy;
+        if (segLenSq < 1) return 0;
+        let blockers = 0;
+        for (const c of coins) {
+          if (!c.active || c.type === 'striker' || c.id === ignoreId) continue;
+          const t = Math.max(0, Math.min(1, ((c.x - x1) * segDx + (c.y - y1) * segDy) / segLenSq));
+          const px = x1 + t * segDx;
+          const py = y1 + t * segDy;
+          if (Math.hypot(c.x - px, c.y - py) < c.radius + 11) blockers++;
+        }
+        return blockers;
+      };
+
+      let bestShot: { target: LocalCoin; pocket: { x: number; y: number }; aiX: number; impactX: number; impactY: number; dist: number } | null = null;
       let minPenalty = Infinity;
       
-      for (const b of blacks) {
-         for (const p of POCKETS) {
-           const dist = Math.hypot(b.x - p.x, b.y - p.y);
-           if (dist < minPenalty) {
-             minPenalty = dist;
-             bestTarget = b;
-             bestPocket = p;
-           }
-         }
-      }
+      for (const b of targets) {
+        for (const p of POCKETS) {
+          const toPocketDist = Math.hypot(p.x - b.x, p.y - b.y);
+          const aimAngle = Math.atan2(p.y - b.y, p.x - b.x);
+          const impactX = b.x - Math.cos(aimAngle) * (striker.radius + b.radius);
+          const impactY = b.y - Math.sin(aimAngle) * (striker.radius + b.radius);
+          let candidateX = Math.max(86, Math.min(314, impactX));
 
-      if (bestTarget && bestPocket) {
-         const aimAngle = Math.atan2(bestPocket.y - bestTarget.y, bestPocket.x - bestTarget.x);
-         const impactX = bestTarget.x - Math.cos(aimAngle) * 23; 
-         const impactY = bestTarget.y - Math.sin(aimAngle) * 23;
-         
-         let aiX = Math.max(85, Math.min(315, impactX));
-         
-         let valid = false;
-         for (let offset = 0; offset <= 115; offset += 5) {
+          let valid = false;
+          for (let offset = 0; offset <= 114; offset += 6) {
             for (const sign of [1, -1]) {
-               const testX = aiX + offset * sign;
-               if (testX < 85 || testX > 315) continue;
-               
-               let overlap = false;
-               for (const c of coins) {
-                  if (c.type === 'striker' || !c.active) continue;
-                  if (Math.hypot(testX - c.x, 70 - c.y) < striker.radius + c.radius) {
-                     overlap = true;
-                     break;
-                  }
-               }
-               if (!overlap) {
-                  aiX = testX;
-                  valid = true;
+              const testX = candidateX + offset * sign;
+              if (testX < 86 || testX > 314) continue;
+              let overlap = false;
+              for (const c of coins) {
+                if (c.type === 'striker' || !c.active) continue;
+                if (Math.hypot(testX - c.x, AI_STRIKER_Y - c.y) < PLACEMENT_CLEARANCE) {
+                  overlap = true;
                   break;
-               }
+                }
+              }
+              if (!overlap) {
+                candidateX = testX;
+                valid = true;
+                break;
+              }
             }
             if (valid) break;
-         }
+          }
+          if (!valid) continue;
 
-         striker.x = aiX;
-         striker.y = 70;
-         
-         shotTimer = setTimeout(() => {
-           const shootAngle = Math.atan2(impactY - striker.y, impactX - striker.x);
-           striker.vx = Math.cos(shootAngle) * SHOT_MAX_SPEED;
-           striker.vy = Math.sin(shootAngle) * SHOT_MAX_SPEED;
-           setIsTurnActive(true);
-           setTimeLeft(60);
-           setAiThinking(false);
-         }, 1500); 
+          const strikerToImpact = Math.hypot(impactX - candidateX, impactY - AI_STRIKER_Y);
+          const shootAngle = Math.atan2(impactY - AI_STRIKER_Y, impactX - candidateX);
+          const cutCos = Math.cos(shootAngle - aimAngle);
+          const cutPenalty = cutCos < 0.25 ? 400 : (1 - cutCos) * 140;
+          const blockers =
+            countPathBlockers(candidateX, AI_STRIKER_Y, impactX, impactY, b.id) * 160 +
+            countPathBlockers(b.x, b.y, p.x, p.y, b.id) * 180;
+          const totalPenalty = toPocketDist + strikerToImpact * 0.45 + cutPenalty + blockers;
+
+          if (totalPenalty < minPenalty) {
+            minPenalty = totalPenalty;
+            bestShot = { target: b, pocket: p, aiX: candidateX, impactX, impactY, dist: toPocketDist + strikerToImpact };
+          }
+        }
       }
-    }, 1500);
+
+      if (bestShot) {
+        const chosen = bestShot;
+        striker.x = chosen.aiX;
+        striker.y = AI_STRIKER_Y;
+
+        shotTimer = setTimeout(() => {
+          const shootAngle = Math.atan2(chosen.impactY - striker.y, chosen.impactX - striker.x);
+          const powerRatio = Math.max(0.55, Math.min(0.95, 0.48 + chosen.dist / 520));
+          const speed = SHOT_MAX_SPEED * powerRatio;
+          striker.vx = Math.cos(shootAngle) * speed;
+          striker.vy = Math.sin(shootAngle) * speed;
+          playCarromStrike(powerRatio);
+          setIsTurnActive(true);
+          setTimeLeft(20);
+          setAiThinking(false);
+        }, 1100);
+      } else {
+        setAiThinking(false);
+        setCurrentPlayer('player');
+        setTimeLeft(20);
+      }
+    }, 1100);
     return () => {
       clearTimeout(timer);
       clearTimeout(shotTimer);
     };
-  }, [currentPlayer, isTurnActive, gameOver, showRules, mode]);
+  }, [currentPlayer, isTurnActive, gameOver, showRules]);
 
   useEffect(() => {
     if (gameOver || isTurnActive || showRules) return;
-    if (mode === 'ai' && currentPlayer === 'ai') return;
+    if (currentPlayer === 'ai') return;
 
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          if (mode === 'ai' && currentPlayer === 'player') {
-            toast.error('Time is up! Opponent\'s turn.', { id: 'timeout-toast' });
+          if (currentPlayer === 'player') {
+            // Return uncovered Queen if player timed out during a cover attempt
+            const rules = rulesRef.current;
+            if (rules.queenStatus === 'pocketed_needs_cover' && rules.queenPocketedBy === 'player') {
+              rules.queenStatus = 'unpocketed';
+              rules.queenPocketedBy = null;
+              const q = coinsRef.current.find(c => c.type === 'queen');
+              if (q) {
+                q.active = true;
+                q.pocketing = undefined;
+                q.vx = 0;
+                q.vy = 0;
+                placeLocalCoinSafelyNearCenter(q, coinsRef.current);
+              }
+              toast.error('Time is up! Uncovered Queen returned to center.', { id: 'timeout-toast' });
+            } else {
+              toast.error("Time is up! Opponent's turn.", { id: 'timeout-toast' });
+            }
             setCurrentPlayer('ai');
             setDragState('idle');
             
             const striker = coinsRef.current.find(c => c.type === 'striker');
             if (striker) {
               striker.x = BOARD_WIDTH / 2;
-              striker.y = 70;
+              striker.y = AI_STRIKER_Y;
               striker.vx = 0;
               striker.vy = 0;
             }
@@ -669,29 +424,22 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [gameOver, isTurnActive, showRules, currentPlayer, mode]);
+  }, [gameOver, isTurnActive, showRules, currentPlayer]);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || typeof ResizeObserver === 'undefined') return;
-
-    const ro = new ResizeObserver(() => {
+    if (!canvas) return;
+    const syncSize = () => {
       const rect = canvas.getBoundingClientRect();
       const cssWidth = Math.round(rect.width) || BOARD_WIDTH;
       const cssHeight = Math.round(rect.height) || BOARD_HEIGHT;
       const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+      canvasSizeRef.current = { w: cssWidth, h: cssHeight, dpr };
       const targetW = Math.round(cssWidth * dpr);
       const targetH = Math.round(cssHeight * dpr);
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
-        console.log({
-          devicePixelRatio: window.devicePixelRatio,
-          canvasBackingWidth: canvas.width,
-          canvasBackingHeight: canvas.height,
-          cssWidth: rect.width,
-          cssHeight: rect.height,
-        });
       }
       const ctx = canvas.getContext('2d');
       if (ctx) {
@@ -703,8 +451,10 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
           ctx.imageSmoothingQuality = 'high';
         }
       }
-    });
-
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncSize);
     ro.observe(canvas);
     return () => ro.disconnect();
   }, []);
@@ -751,13 +501,17 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
           if (c.type === 'white') {
             scoredWhite++;
             turnScoreRef.current.white++;
+            playCarromPocket(false);
           } else if (c.type === 'black') {
             scoredBlack++;
             turnScoreRef.current.black++;
+            playCarromPocket(false);
           } else if (c.type === 'queen') {
             turnScoreRef.current.queen = true;
+            playCarromPocket(true);
           } else if (c.type === 'striker') {
             turnScoreRef.current.foul = true;
+            playCarromFoul();
           }
           break;
         }
@@ -767,10 +521,8 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
     // Drop resting coins before cushions or other pieces can push them out.
     capturePocketCoins();
 
-    // Run client physics only during active animation (isTurnActive) or in AI mode.
-    // In multiplayer idle state, positions come exclusively from the server.
-    if (mode === 'ai' || isTurnActive) {
-      // Fixed 12 sub-steps per frame step (1/12 step size) matching server physics exactly
+    // Fixed 12 sub-steps per frame step (1/12 step size) matching server physics
+    {
       const maxSubSteps = 12;
       const stepFactor = 1 / maxSubSteps; // 1/12
 
@@ -900,13 +652,16 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
               // (n points from c1→c2; relative velocity (v1-v2)·n > 0 ⇒ c1 moves toward c2)
               if (dvn > 0) {
                 const restitution = (c1.type === 'striker' || c2.type === 'striker') ? 0.90 : 0.82;
-                // Impulse magnitude (negated so that c1 is pushed BACK from c2)
-                const jImpulse = -(2 * c1.mass * c2.mass * dvn) / (c1.mass + c2.mass) * restitution;
+                // Impulse magnitude matching authoritative engine (1 + restitution)
+                const jImpulse = -((1 + restitution) * c1.mass * c2.mass * dvn) / (c1.mass + c2.mass);
 
                 c1.vx += (jImpulse * nx) / c1.mass;
                 c1.vy += (jImpulse * ny) / c1.mass;
                 c2.vx -= (jImpulse * nx) / c2.mass;
                 c2.vy -= (jImpulse * ny) / c2.mass;
+                if (dvn > 1.0) {
+                  playCarromCoinHit(Math.min(1, dvn / 12));
+                }
               }
 
               // Overlap resolution proportional to inverse mass
@@ -942,13 +697,6 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
           }
         }
       }
-    } else {
-      // Multiplayer idle: just check whether any coin still has residual velocity
-      // Also count pocketing animations as "moving" so turn-end waits for them to finish.
-      for (const c of coins) {
-        if (c.active && (c.vx !== 0 || c.vy !== 0)) anyMoving = true;
-        if (c.pocketing) anyMoving = true; // pocketing animation still running
-      }
     }
 
     capturePocketCoins();
@@ -972,166 +720,138 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       }
     }
 
-    if (mode === 'ai') {
+    if (scoredWhite > 0 || scoredBlack > 0) {
+      setScore(prev => ({ white: prev.white + scoredWhite, black: prev.black + scoredBlack }));
+    }
 
+    if (isTurnActive && !anyMoving) {
+      setIsTurnActive(false);
 
-      if (scoredWhite > 0 || scoredBlack > 0) {
-        setScore(prev => {
-          const nw = prev.white + scoredWhite;
-          const nb = prev.black + scoredBlack;
-          return { white: nw, black: nb };
-        });
-      }
+      const rules = rulesRef.current;
+      const turnStats = turnScoreRef.current;
+      let nextPlayer = currentPlayer;
 
-      if (isTurnActive && !anyMoving) {
-        setIsTurnActive(false);
-
-        const rules = rulesRef.current;
-        const turnStats = turnScoreRef.current;
-        let nextPlayer = currentPlayer;
-
-        if (rules.queenStatus === 'pocketed_needs_cover' && rules.queenPocketedBy === currentPlayer) {
-            const scoredOwn = (currentPlayer === 'player' && turnStats.white > 0) || (currentPlayer === 'ai' && turnStats.black > 0);
-            if (scoredOwn && !turnStats.foul) {
-                rules.queenStatus = 'covered';
-                toast.success('Queen Covered!', { id: 'q-cover' });
-            } else {
-                rules.queenStatus = 'unpocketed';
-                rules.queenPocketedBy = null;
-                toast.error('Failed to cover Queen!', { id: 'q-fail' });
-                const q = coins.find(c => c.type === 'queen');
-                if (q) {
-                    q.active = true;
-                    q.x = BOARD_WIDTH / 2;
-                    q.y = BOARD_HEIGHT / 2;
-                }
-            }
-        }
-
-        if (turnStats.queen) {
-           const scoredOwn = currentPlayer === 'player' ? turnStats.white > 0 : turnStats.black > 0;
-           if (turnStats.foul) {
-             rules.queenStatus = 'unpocketed';
-             rules.queenPocketedBy = null;
-             const queen = coins.find(c => c.type === 'queen');
-             if (queen) Object.assign(queen, { active: true, x: BOARD_WIDTH / 2, y: BOARD_HEIGHT / 2, vx: 0, vy: 0 });
-           } else {
-             rules.queenStatus = scoredOwn ? 'covered' : 'pocketed_needs_cover';
-             rules.queenPocketedBy = currentPlayer;
-             toast(scoredOwn ? 'Queen Covered!' : 'Queen pocketed! Must cover on next shot.', { id: 'q-pocket' });
-           }
-        }
-
-        if (turnStats.foul) {
-           if (currentPlayer === 'player') rules.dueOwed.white++;
-           else rules.dueOwed.black++;
-           toast.error('Striker Foul! Due owed.', { id: 'foul' });
-           nextPlayer = currentPlayer === 'player' ? 'ai' : 'player';
+      if (rules.queenStatus === 'pocketed_needs_cover' && rules.queenPocketedBy === currentPlayer) {
+        const scoredOwn = (currentPlayer === 'player' && turnStats.white > 0) || (currentPlayer === 'ai' && turnStats.black > 0);
+        if (scoredOwn && !turnStats.foul) {
+          rules.queenStatus = 'covered';
+          toast.success('Queen Covered!', { id: 'q-cover' });
         } else {
-           const scoredOwn = (currentPlayer === 'player' && turnStats.white > 0) || (currentPlayer === 'ai' && turnStats.black > 0);
-           if (!scoredOwn && !turnStats.queen) {
-               nextPlayer = currentPlayer === 'player' ? 'ai' : 'player';
-           }
-        }
-
-        // Apply physical refunds exactly once, outside React state updaters.
-        // React may invoke an updater twice; it must never mutate rules or coins.
-        for (const color of ['white', 'black'] as const) {
-          for (const coin of coins) {
-            if (rules.dueOwed[color] <= 0) break;
-            if (coin.type !== color || coin.active) continue;
-            coin.active = true;
-            coin.x = BOARD_WIDTH / 2 + (Math.random() - 0.5) * 40;
-            coin.y = BOARD_HEIGHT / 2 + (Math.random() - 0.5) * 40;
-            coin.vx = 0; coin.vy = 0;
-            rules.dueOwed[color]--;
+          rules.queenStatus = 'unpocketed';
+          rules.queenPocketedBy = null;
+          toast.error('Failed to cover Queen!', { id: 'q-fail' });
+          const q = coins.find(c => c.type === 'queen');
+          if (q) {
+            q.active = true;
+            q.pocketing = undefined;
+            q.vx = 0;
+            q.vy = 0;
+            placeLocalCoinSafelyNearCenter(q, coins);
           }
         }
-        const pocketedW = coins.filter(c => c.type === 'white' && !c.active).length;
-        const pocketedB = coins.filter(c => c.type === 'black' && !c.active).length;
-        setScore({ white: pocketedW, black: pocketedB });
-        if (rules.queenStatus === 'covered' &&
-            ((pocketedW >= 9 && rules.queenPocketedBy === 'player') ||
-             (pocketedB >= 9 && rules.queenPocketedBy === 'ai'))) setGameOver(true);
+      }
 
-        setCurrentPlayer(nextPlayer);
-        turnScoreRef.current = { white: 0, black: 0, queen: false, foul: false };
-        setUiTrigger(t => t + 1);
-
-        const striker = coins.find(c => c.type === 'striker');
-        if (striker) {
-          striker.active = true;
-          striker.pocketing = undefined;
-          striker.trail = [];
-          striker.x = BOARD_WIDTH / 2 + (nextPlayer === 'player' ? strikerPos : 0);
-          striker.y = nextPlayer === 'player' ? STRIKER_START_Y : 62;
-          striker.vx = 0;
-          striker.vy = 0;
+      if (turnStats.queen) {
+        const scoredOwn = currentPlayer === 'player' ? turnStats.white > 0 : turnStats.black > 0;
+        if (turnStats.foul) {
+          rules.queenStatus = 'unpocketed';
+          rules.queenPocketedBy = null;
+          const queen = coins.find(c => c.type === 'queen');
+          if (queen) {
+            queen.active = true;
+            queen.pocketing = undefined;
+            queen.vx = 0;
+            queen.vy = 0;
+            placeLocalCoinSafelyNearCenter(queen, coins);
+          }
+        } else {
+          rules.queenStatus = scoredOwn ? 'covered' : 'pocketed_needs_cover';
+          rules.queenPocketedBy = currentPlayer;
+          toast(scoredOwn ? 'Queen Covered!' : 'Queen pocketed! Must cover on next shot.', { id: 'q-pocket' });
         }
-        setStrikerPhase('positioning');
-        setTimeLeft(20);
       }
-    } else if (mode === 'multiplayer') {
-      if (isTurnActive) {
-        turnActiveFramesRef.current++;
+
+      if (turnStats.foul) {
+        if (currentPlayer === 'player') rules.dueOwed.white++;
+        else rules.dueOwed.black++;
+        toast.error('Striker Foul! Due owed.', { id: 'foul' });
+        nextPlayer = currentPlayer === 'player' ? 'ai' : 'player';
       } else {
-        turnActiveFramesRef.current = 0;
+        const scoredOwn = (currentPlayer === 'player' && turnStats.white > 0) || (currentPlayer === 'ai' && turnStats.black > 0);
+        if (!scoredOwn && !turnStats.queen) {
+          nextPlayer = currentPlayer === 'player' ? 'ai' : 'player';
+        }
       }
 
-      // Wait at least 10 frames after turn started before allowing turn-end.
-      // This prevents the edge case where setIsTurnActive(true) and !anyMoving
-      // coincide on the same frame before coins have received velocity.
-      const hasEnoughFrames = turnActiveFramesRef.current >= 10;
+      // Apply physical due-owed refunds with safe non-overlapping placement
+      for (const color of ['white', 'black'] as const) {
+        for (const coin of coins) {
+          if (rules.dueOwed[color] <= 0) break;
+          if (coin.type !== color || coin.active) continue;
+          coin.active = true;
+          coin.pocketing = undefined;
+          coin.vx = 0;
+          coin.vy = 0;
+          placeLocalCoinSafelyNearCenter(coin, coins);
+          rules.dueOwed[color]--;
+        }
+      }
 
-      if (isTurnActive && !anyMoving && hasEnoughFrames) {
-        setIsTurnActive(false);
-        turnActiveFramesRef.current = 0;
-
-        const stateToApply = pendingServerStateRef.current || driverRef.current?.lastState;
-        if (stateToApply) {
-          pendingServerStateRef.current = null;
-
-          // Apply server state (scores, coin positions, pocketed flags, striker reset)
-          applyServerState(stateToApply);
-
-          // *** SINGLE AUTHORITATIVE TURN UPDATE ***
-          // This is the ONLY place in multiplayer that updates currentPlayer and strikerPhase.
-          // We derive them directly from the server state once animation has completely stopped.
-          const mySeatNow = mySeatRef.current ?? useMultiplayerStore.getState().mySeat ?? 0;
-          const isMyTurnNow = stateToApply.currentSeat === mySeatNow;
-
-          console.log('[CarromGame] TURN END - mySeat:', mySeatNow,
-            '| serverCurrentSeat:', stateToApply.currentSeat,
-            '| isMyTurn:', isMyTurnNow,
-            '| strikerPlacementPhase:', stateToApply.strikerPlacementPhase);
-
-          setCurrentPlayer(isMyTurnNow ? 'player' : 'ai');
-          setStrikerPhase(stateToApply.strikerPlacementPhase ? 'positioning' : 'aiming');
-          setStrikerPos(0);
-
-          // Reconcile pocketed coins with server ground-truth once motion has ceased
-          for (const localCoin of coinsRef.current) {
-            if (localCoin.type === 'striker') continue;
-            const serverCoin = stateToApply.coins?.find((c: any) => c.id === localCoin.id);
-            if (serverCoin) {
-              if (serverCoin.pocketed) {
-                localCoin.active = false;
-                localCoin.vx = 0;
-                localCoin.vy = 0;
-              } else if (!localCoin.active) {
-                // Coin returned to the board (queen restored / due owed)
-                localCoin.active = true;
-                localCoin.pocketing = undefined;
-                const pos = mapServerToLocal(serverCoin.x, serverCoin.y, 0, 0, mySeatNow);
-                localCoin.x = pos.x;
-                localCoin.y = pos.y;
-                localCoin.vx = 0;
-                localCoin.vy = 0;
+      // Prevent clearing the final own coin while Queen is still uncovered on the board
+      if (rules.queenStatus === 'unpocketed') {
+        for (const color of ['white', 'black'] as const) {
+          const remaining = coins.filter(c => c.type === color && c.active).length;
+          if (remaining === 0) {
+            const toReturn = coins.find(c => c.type === color && !c.active);
+            if (toReturn) {
+              toReturn.active = true;
+              toReturn.pocketing = undefined;
+              toReturn.vx = 0;
+              toReturn.vy = 0;
+              placeLocalCoinSafelyNearCenter(toReturn, coins);
+              toast('Queen must be covered before clearing your last coin!', { id: 'queen-before-last' });
+              if ((color === 'white' && currentPlayer === 'player') || (color === 'black' && currentPlayer === 'ai')) {
+                nextPlayer = currentPlayer === 'player' ? 'ai' : 'player';
               }
             }
           }
         }
       }
+
+      const pocketedW = coins.filter(c => c.type === 'white' && !c.active).length;
+      const pocketedB = coins.filter(c => c.type === 'black' && !c.active).length;
+      setScore({ white: pocketedW, black: pocketedB });
+
+      // Win condition (no deadlocks: clearing all 9 coins once Queen is covered wins)
+      if (rules.queenStatus === 'covered' && pocketedW >= 9) {
+        setAiWinner('player');
+        setGameOver(true);
+        playCarromWin();
+        if (typeof document !== 'undefined') confetti({ particleCount: 100, spread: 75 });
+      } else if (rules.queenStatus === 'covered' && pocketedB >= 9) {
+        setAiWinner('ai');
+        setGameOver(true);
+      } else if (pocketedW >= 9 && pocketedB >= 9) {
+        setAiWinner('draw');
+        setGameOver(true);
+      }
+
+      setCurrentPlayer(nextPlayer);
+      turnScoreRef.current = { white: 0, black: 0, queen: false, foul: false };
+      setUiTrigger(t => t + 1);
+
+      const striker = coins.find(c => c.type === 'striker');
+      if (striker) {
+        striker.active = true;
+        striker.pocketing = undefined;
+        striker.trail = [];
+        striker.x = BOARD_WIDTH / 2 + (nextPlayer === 'player' ? strikerPos : 0);
+        striker.y = nextPlayer === 'player' ? STRIKER_START_Y : AI_STRIKER_Y;
+        striker.vx = 0;
+        striker.vy = 0;
+      }
+      setStrikerPhase('positioning');
+      setTimeLeft(20);
     }
 
     // Ensure active coins strictly stay on the playing surface and never on the border
@@ -1143,24 +863,14 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       }
     }
 
-    // High-DPI canvas backing resolution support
-    const rect = canvas.getBoundingClientRect();
-    const cssWidth = Math.round(rect.width) || BOARD_WIDTH;
-    const cssHeight = Math.round(rect.height) || BOARD_HEIGHT;
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+    // Use cached High-DPI canvas dimensions from ResizeObserver (no per-frame layout reflow)
+    const { w: cssWidth, h: cssHeight, dpr } = canvasSizeRef.current;
     const targetW = Math.round(cssWidth * dpr);
     const targetH = Math.round(cssHeight * dpr);
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
-      console.log({
-        devicePixelRatio: window.devicePixelRatio,
-        canvasBackingWidth: canvas.width,
-        canvasBackingHeight: canvas.height,
-        cssWidth: rect.width,
-        cssHeight: rect.height,
-      });
     }
 
     const scaleX = canvas.width / BOARD_WIDTH;
@@ -1171,7 +881,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       ctx.imageSmoothingQuality = 'high';
     }
 
-    renderBoard(ctx, coins, dragState, dragStart, currentAim, strikerPhase, currentPlayer, isTurnActive, gameOver, strikerPos, mySeatRef.current);
+    renderBoard(ctx, coins, dragState, dragStart, currentAim, strikerPhase, currentPlayer, isTurnActive, gameOver, strikerPos);
 
   }, !gameOver);
 
@@ -1185,8 +895,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
     currentPlayer: string,
     isTurnActive: boolean,
     gameOver: boolean,
-    strikerPos: number,
-    mySeatParam: number | null
+    strikerPos: number
   ) => {
     ctx.clearRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     CarromBoardRenderer.drawBoard(ctx, BOARD_WIDTH, BOARD_HEIGHT);
@@ -1225,12 +934,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       }
     }
 
-    const shooterIsWhite =
-      mySeatParam === null
-        ? currentPlayer === 'player'
-        : currentPlayer === 'player'
-          ? mySeatParam === 0
-          : mySeatParam === 1;
+    const shooterIsWhite = currentPlayer === 'player';
 
     for (const c of coins) {
       if (!c.active && !c.pocketing) continue;
@@ -1242,7 +946,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
           }
           c.y = STRIKER_START_Y;
         } else {
-          c.y = 62;
+          c.y = AI_STRIKER_Y;
         }
       }
 
@@ -1433,9 +1137,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (gameOver || isTurnActive || showRules) return;
-    
-    if (mode === 'multiplayer' && !driverRef.current?.isMyTurn()) return;
-    if (mode === 'ai' && currentPlayer === 'ai') return;
+    if (currentPlayer === 'ai') return;
 
     const { x, y } = getCanvasCoords(e);
 
@@ -1448,35 +1150,28 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
       if (striker) {
         const distToStriker = Math.hypot(x - striker.x, y - striker.y);
         if (distToStriker <= striker.radius + 18) {
-          // Reject placement before entering aiming: aiming used to hide the
-          // mover, trapping the striker on the coin that blocked the shot.
           if (strikerOverlapsCoin()) {
             setStrikerPhase('positioning');
             setDragState('idle');
             toast.error('Striker overlaps a coin — move it before aiming.', { id: 'overlap-error' });
             return;
           }
-          if (mode === 'multiplayer' && driverRef.current?.canPlaceStriker()) {
-            driverRef.current.sendPlaceStriker(striker.x);
-            setStrikerPhase('aiming');
-          } else if (mode === 'ai') {
-            setStrikerPhase('aiming');
-          }
+          setStrikerPhase('aiming');
         }
       }
     }
     
-    if (mode === 'ai' && strikerOverlapsCoin()) {
-       setStrikerPhase('positioning');
-       setDragState('idle');
-       toast.error('Cannot shoot! Reposition striker off overlapping coins first using the slider.', { id: 'overlap-error' });
-       return;
+    if (strikerOverlapsCoin()) {
+      setStrikerPhase('positioning');
+      setDragState('idle');
+      toast.error('Cannot shoot! Reposition striker off overlapping coins first using the slider.', { id: 'overlap-error' });
+      return;
     }
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch (err) {
-      console.warn("Failed to set pointer capture", err);
+    } catch {
+      /* ignore pointer capture errors */
     }
 
     setDragState('dragging');
@@ -1504,34 +1199,20 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
         const dy = dragStart.y - currentAim.y;
         const pullDist = Math.hypot(dx, dy);
         
-         if (pullDist > 10) {
-           const maxPull = 150;
-           const power = Math.min(pullDist / maxPull, 1);
-           const CLIENT_MAX_SPEED = SHOT_MAX_SPEED;
-           const forceMagnitude = power * CLIENT_MAX_SPEED;
-           const angle = Math.atan2(dy, dx);
+        if (pullDist > 10) {
+          const maxPull = 150;
+          const power = Math.min(pullDist / maxPull, 1);
+          const forceMagnitude = power * SHOT_MAX_SPEED;
+          const angle = Math.atan2(dy, dx);
 
-           if (mode === 'multiplayer' && driverRef.current) {
-             striker.vx = Math.cos(angle) * forceMagnitude;
-             striker.vy = Math.sin(angle) * forceMagnitude;
-             setIsTurnActive(true);
-             setStrikerPhase('positioning');
-             setStrikerPos(0);
-             setTimeLeft(20);
-             driverRef.current.sendStrike(angle, power).then(res => {
-               if (!res.ok) {
-                 toast.error(res.error ? `Shot rejected: ${res.error}` : 'Shot rejected by server', { id: 'strike-rejected' });
-               }
-             });
-           } else {
-             striker.vx = Math.cos(angle) * forceMagnitude;
-             striker.vy = Math.sin(angle) * forceMagnitude;
-             setIsTurnActive(true);
-             setStrikerPhase('positioning');
-             setStrikerPos(0);
-             setTimeLeft(20);
-           }
-         }
+          striker.vx = Math.cos(angle) * forceMagnitude;
+          striker.vy = Math.sin(angle) * forceMagnitude;
+          playCarromStrike(power);
+          setIsTurnActive(true);
+          setStrikerPhase('positioning');
+          setStrikerPos(0);
+          setTimeLeft(20);
+        }
       }
     }
     setDragState('idle');
@@ -1547,50 +1228,20 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
     if (!striker) return;
     striker.x = BOARD_WIDTH / 2 + val;
     striker.y = STRIKER_START_Y;
-    if (mode === 'multiplayer' && driverRef.current?.canPlaceStriker()) {
-      const now = Date.now();
-      if (now - lastPlaceSendAtRef.current >= 200) {
-        lastPlaceSendAtRef.current = now;
-        driverRef.current.sendPlaceStriker(striker.x);
-      }
-    }
-  };
-
-  const confirmStrikerPos = () => {
-    if (mode !== 'multiplayer') return;
-    const striker = coinsRef.current.find(c => c.type === 'striker');
-    if (!striker || !driverRef.current?.canPlaceStriker()) return;
-    lastPlaceSendAtRef.current = Date.now();
-    driverRef.current.sendPlaceStriker(striker.x);
-  };
-
-  const handleConfirmStrikerPlacement = () => {
-    if (mode === 'multiplayer' && driverRef.current?.canPlaceStriker()) {
-      const striker = coinsRef.current.find(c => c.type === 'striker');
-      if (striker) {
-        if (strikerOverlapsCoin()) {
-          toast.error('Striker overlaps a coin — move it before confirming.', { id: 'overlap-error' });
-          return;
-        }
-        driverRef.current.sendPlaceStriker(striker.x);
-      }
-    }
   };
 
   const handleReplay = () => {
     setScore({ white: 0, black: 0 });
     setGameOver(false);
+    setAiWinner(null);
     setStrikerPos(0);
     setStrikerPhase('positioning');
     setDragState('idle');
     setDragStart({ x: 0, y: 0 });
     setCurrentAim({ x: 0, y: 0 });
     setAiThinking(false);
-    setQueenStatus('unpocketed');
     floatingPopsRef.current = [];
     pocketRipplesRef.current = [];
-    turnActiveFramesRef.current = 0;
-    isTurnActiveRef.current = false;
     setTimeLeft(20);
     setCurrentPlayer('player');
     rulesRef.current = { queenStatus: 'unpocketed', queenPocketedBy: null, dueOwed: { white: 0, black: 0 } };
@@ -1601,48 +1252,35 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
 
   const pocketedWhiteCount = coinsRef.current.filter(c => c.type === 'white' && !c.active).length;
   const pocketedBlackCount = coinsRef.current.filter(c => c.type === 'black' && !c.active).length;
-  const isPlayerWinner = mode === 'multiplayer' 
-    ? (mySeat === 0 ? pocketedWhiteCount >= 9 : pocketedBlackCount >= 9)
-    : pocketedWhiteCount >= 9 && rulesRef.current.queenStatus === 'covered' && rulesRef.current.queenPocketedBy === 'player';
+  const isPlayerWinner = aiWinner === 'player' || (aiWinner === null && pocketedWhiteCount >= 9 && rulesRef.current.queenStatus === 'covered');
+  const isDrawGame = aiWinner === 'draw';
 
   return (
-    <GameWrapper title="Real Carrom 3D" gameId="carrom" mode={mode} stake={stake} onBack={onBack} isFullscreen isGameOver={gameOver}>
+    <GameWrapper title="Real Carrom 3D" gameId="carrom" mode="ai" stake={stake} onBack={onBack} isFullscreen isGameOver={gameOver}>
       <div className="flex flex-col lg:flex-row items-center justify-center gap-6 lg:gap-8 w-full max-w-6xl relative h-full my-auto overflow-y-auto lg:overflow-y-visible py-4 px-2 custom-scrollbar">
         
         {gameOver && (
           <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md animate-in fade-in rounded-3xl">
             <div className="bg-[#0f172a] border border-amber-500/30 p-8 rounded-3xl shadow-2xl flex flex-col items-center max-w-sm w-full mx-4">
-              <div className="text-6xl mb-4">{isPlayerWinner ? '🏆' : '❌'}</div>
-              <h2 className={`text-3xl font-black uppercase tracking-widest text-center mb-2 ${isPlayerWinner ? 'text-emerald-400' : 'text-rose-500'}`}>
-                {isPlayerWinner ? 'YOU WIN!' : 'GAME OVER'}
+              <div className="text-6xl mb-4">{isDrawGame ? '🤝' : isPlayerWinner ? '🏆' : '❌'}</div>
+              <h2 className={`text-3xl font-black uppercase tracking-widest text-center mb-2 ${isDrawGame ? 'text-amber-400' : isPlayerWinner ? 'text-emerald-400' : 'text-rose-500'}`}>
+                {isDrawGame ? 'DRAW!' : isPlayerWinner ? 'YOU WIN!' : 'GAME OVER'}
               </h2>
-              <p className="text-slate-300 text-sm text-center mb-6 font-bold">
+              <p className="text-slate-300 text-sm text-center mb-4 font-bold">
                 White: {pocketedWhiteCount} / 9 | Black: {pocketedBlackCount} / 9
               </p>
               
-              {isPlayerWinner && mode === 'ai' && (
-                <div className="bg-emerald-950/50 border border-emerald-500/30 text-emerald-400 px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 mb-6">
-                  <Coins className="w-4 h-4 text-amber-400 shrink-0" /> +50 Coins Added!
-                </div>
-              )}
+              <div className="bg-slate-800/80 border border-slate-700 text-slate-300 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 mb-6">
+                <Trophy className="w-4 h-4 text-amber-400 shrink-0" /> Practice Match — Play Multiplayer to Win Coins
+              </div>
 
               <div className="flex gap-3 w-full">
-                {mode === 'ai' && (
-                  <button
-                    onClick={handleReplay}
-                    className="flex-1 py-3 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg"
-                  >
-                    Replay
-                  </button>
-                )}
-                {mode === 'multiplayer' && (
-                  <button
-                    onClick={() => useMultiplayerStore.getState().requestRematch()}
-                    className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg"
-                  >
-                    Rematch
-                  </button>
-                )}
+                <button
+                  onClick={handleReplay}
+                  className="flex-1 py-3 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg"
+                >
+                  Replay
+                </button>
                 <button
                   onClick={onBack}
                   className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold rounded-xl transition-all border border-slate-700"
@@ -1665,10 +1303,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
                 <li className="flex items-start gap-3">
                   <span className="text-amber-500 font-bold">1.</span>
                   <p className="text-slate-300 text-sm">
-                    {mode === 'multiplayer' 
-                      ? <>You play as <strong className="text-white">{mySeat === 0 ? 'White' : 'Black'}</strong>. Your opponent plays as <strong className="text-slate-500">{mySeat === 0 ? 'Black' : 'White'}</strong>.</>
-                      : <>You play as <strong className="text-white">White</strong>. The AI plays as <strong className="text-slate-500">Black</strong>.</>
-                    }
+                    You play as <strong className="text-white">White</strong>. The AI plays as <strong className="text-slate-500">Black</strong>.
                   </p>
                 </li>
                 <li className="flex items-start gap-3">
@@ -1799,7 +1434,6 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
                   max={STRIKER_POS_MAX}
                   value={strikerPos}
                   onChange={(e) => handleStrikerPosChange(Number(e.target.value))}
-                  onPointerUp={confirmStrikerPos}
                   className="relative w-full h-full opacity-0 cursor-grab z-10"
                   style={{ WebkitAppearance: 'none' }}
                 />
@@ -1828,7 +1462,7 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
 
           {/* Aim / Wait Instructions on mobile */}
           <div className="lg:hidden w-full text-center min-h-[20px]">
-            {(!isMyTurn || currentPlayer === 'ai') ? (
+            {!isMyTurn ? (
               <p className="text-[11px] text-slate-400 italic">Wait for opponent to shoot…</p>
             ) : strikerPhase !== 'positioning' ? (
               <p className="text-[11px] text-emerald-400 font-bold tracking-wide">🎯 Drag backwards from striker to aim &amp; shoot!</p>
@@ -1838,87 +1472,66 @@ const CarromAI: React.FC<CarromGameProps> = ({ mode, stake, onBack }) => {
 
         {/* ── DESKTOP SIDEBAR PANEL (>= lg) ── */}
         <div className="hidden lg:flex flex-col items-center gap-3 lg:gap-4 glass-panel p-4 lg:p-6 rounded-3xl border border-slate-800 w-full max-w-[270px] h-auto max-h-[80vh] overflow-y-auto custom-scrollbar">
-          
-          {(() => {
-            const myColor = mode === 'multiplayer' ? (mySeat === 1 ? 'black' : 'white') : 'white';
-            return (
-              <>
-                <div className="w-full flex flex-col items-center gap-2 mb-1">
-                   <div className={`px-4 py-2 rounded-full font-black text-sm uppercase shadow-lg transition-colors ${isMyTurn ? 'bg-emerald-500 text-white animate-pulse' : 'bg-rose-500 text-white'}`}>
-                      {mode === 'multiplayer' 
-                        ? (isMyTurn ? 'Your Turn' : "Opponent's Turn")
-                        : (currentPlayer === 'player' ? 'Your Turn' : 'AI Turn')
-                      }
-                   </div>
+          <div className="w-full flex flex-col items-center gap-2 mb-1">
+            <div className={`px-4 py-2 rounded-full font-black text-sm uppercase shadow-lg transition-colors ${isMyTurn ? 'bg-emerald-500 text-white animate-pulse' : 'bg-rose-500 text-white'}`}>
+              {currentPlayer === 'player' ? 'Your Turn' : 'AI Turn'}
+            </div>
 
-                   <div className={`px-3 py-1.5 rounded-full font-extrabold text-xs flex items-center gap-2 shadow border ${myColor === 'white' ? 'bg-slate-100 text-slate-900 border-slate-300' : 'bg-slate-950 text-white border-slate-700'}`}>
-                      <div className={`w-3 h-3 rounded-full ${myColor === 'white' ? 'bg-white border border-slate-400' : 'bg-slate-900 border border-slate-600'}`} />
-                      <span>YOUR COINS: <strong className="uppercase">{myColor}</strong></span>
-                   </div>
-                </div>
+            <div className="px-3 py-1.5 rounded-full font-extrabold text-xs flex items-center gap-2 shadow border bg-slate-100 text-slate-900 border-slate-300">
+              <div className="w-3 h-3 rounded-full bg-white border border-slate-400" />
+              <span>YOUR COINS: <strong className="uppercase">WHITE</strong></span>
+            </div>
+          </div>
 
-                <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">SCORE BOARD</h3>
+          <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">SCORE BOARD</h3>
 
-                <div className="w-full min-w-0 grid grid-cols-2 gap-2 text-center bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-                  <div className={`min-w-0 flex flex-col items-center p-2 rounded-lg transition-all ${myColor === 'white' ? 'bg-emerald-500/15 border border-emerald-500/40 ring-1 ring-emerald-500/30' : ''}`}>
-                    <div className="w-4 h-4 rounded-full bg-white mb-1 shadow-sm border border-slate-300"></div>
-                    <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide flex flex-wrap items-center justify-center gap-x-1 leading-tight">
-                      White {myColor === 'white' && <span className="text-[9px] text-emerald-400 font-black">(YOU)</span>}
-                    </p>
-                    <p className="text-base font-black text-amber-400 mt-1">
-                      {coinsRef.current.filter(c => c.type === 'white' && (!c.active || c.pocketing !== undefined)).length} / 9
-                    </p>
-                  </div>
-                  
-                  <div className={`min-w-0 flex flex-col items-center p-2 rounded-lg transition-all ${myColor === 'black' ? 'bg-emerald-500/15 border border-emerald-500/40 ring-1 ring-emerald-500/30' : ''}`}>
-                    <div className="w-4 h-4 rounded-full bg-slate-950 mb-1 shadow-sm border border-slate-800"></div>
-                    <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide flex flex-wrap items-center justify-center gap-x-1 leading-tight">
-                      Black {myColor === 'black' && <span className="text-[9px] text-emerald-400 font-black">(YOU)</span>}
-                    </p>
-                    <p className="text-base font-black text-slate-200 mt-1">
-                      {coinsRef.current.filter(c => c.type === 'black' && (!c.active || c.pocketing !== undefined)).length} / 9
-                    </p>
-                  </div>
+          <div className="w-full min-w-0 grid grid-cols-2 gap-2 text-center bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+            <div className="min-w-0 flex flex-col items-center p-2 rounded-lg transition-all bg-emerald-500/15 border border-emerald-500/40 ring-1 ring-emerald-500/30">
+              <div className="w-4 h-4 rounded-full bg-white mb-1 shadow-sm border border-slate-300"></div>
+              <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide flex flex-wrap items-center justify-center gap-x-1 leading-tight">
+                White <span className="text-[9px] text-emerald-400 font-black">(YOU)</span>
+              </p>
+              <p className="text-base font-black text-amber-400 mt-1">
+                {coinsRef.current.filter(c => c.type === 'white' && (!c.active || c.pocketing !== undefined)).length} / 9
+              </p>
+            </div>
+            
+            <div className="min-w-0 flex flex-col items-center p-2 rounded-lg transition-all">
+              <div className="w-4 h-4 rounded-full bg-slate-950 mb-1 shadow-sm border border-slate-800"></div>
+              <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide flex flex-wrap items-center justify-center gap-x-1 leading-tight">
+                Black
+              </p>
+              <p className="text-base font-black text-slate-200 mt-1">
+                {coinsRef.current.filter(c => c.type === 'black' && (!c.active || c.pocketing !== undefined)).length} / 9
+              </p>
+            </div>
 
-                  <div className="col-span-2 min-w-0 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-slate-700 pt-2">
-                    <div className="w-3 h-3 rounded-full bg-rose-500 shadow-sm border border-rose-300" />
-                    <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide">Queen</p>
-                    <p className="text-[10px] font-black text-amber-400 uppercase">
-                      {mode === 'ai'
-                        ? (rulesRef.current.queenStatus === 'covered' ? 'Covered' : rulesRef.current.queenStatus === 'pocketed_needs_cover' ? 'Needs Cover' : 'Unpocketed')
-                        : (queenStatus === 'covered' ? 'Covered' : queenStatus === 'pocketed_needs_cover' ? 'Needs Cover' : 'Unpocketed')}
-                    </p>
-                  </div>
-                </div>
-              </>
-            );
-          })()}
+            <div className="col-span-2 min-w-0 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-slate-700 pt-2">
+              <div className="w-3 h-3 rounded-full bg-rose-500 shadow-sm border border-rose-300" />
+              <p className="text-slate-400 text-[10px] uppercase font-bold tracking-wide">Queen</p>
+              <p className="text-[10px] font-black text-amber-400 uppercase">
+                {rulesRef.current.queenStatus === 'covered' ? 'Covered' : rulesRef.current.queenStatus === 'pocketed_needs_cover' ? 'Needs Cover' : 'Unpocketed'}
+              </p>
+            </div>
+          </div>
           
           <div className="mt-4 w-full flex flex-col items-center">
             <div className={`text-4xl font-black tabular-nums transition-colors ${timeLeft <= 10 ? 'text-rose-500 animate-pulse' : 'text-slate-200'}`}>
               00:{timeLeft < 10 ? `0${timeLeft}` : timeLeft}
             </div>
             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">
-              {mode === 'multiplayer'
-                ? (isMyTurn ? 'YOUR TURN TIMER' : 'OPPONENT TIMER')
-                : (currentPlayer === 'ai' ? 'AI THINKING...' : 'TURN TIMER')}
+              {currentPlayer === 'ai' ? 'AI THINKING...' : 'TURN TIMER'}
             </p>
           </div>
 
           <p className="text-xs text-slate-400 italic text-center mt-4 px-2">
-            {currentPlayer === 'ai' || (mode === 'multiplayer' && !isMyTurn)
+            {currentPlayer === 'ai'
               ? 'Wait for opponent to shoot.' 
               : strikerPhase === 'positioning' 
                 ? 'Slide or tap board to position striker.'
                 : 'Drag backwards to aim and release to shoot!'}
           </p>
         </div>
-
-        {mode === 'multiplayer' && (
-          <div className="w-full lg:w-auto flex-shrink-0 lg:self-start mt-4 lg:mt-0">
-            <MultiplayerMatchPanel compact />
-          </div>
-        )}
 
       </div>
     </GameWrapper>
