@@ -80,45 +80,6 @@ export function homeColPosition(color: PlayerColor, step: number): number {
   return HOME_COL_BASE[color] + step;
 }
 
-// ─── Main path grid coordinates (col, row) ───────────────────────────────────
-// Position 0 → starting square for Red (col 1, row 6)
-// Going clockwise: down the left, across the bottom, up the right, across the top.
-// 52 tiles total.
-export const MAIN_PATH_COORDS: Array<{ col: number; row: number }> = [
-  // Red side going down (col 1, rows 6→12)
-  { col: 1,  row: 6  },  // 0  — Red start
-  { col: 1,  row: 7  },
-  { col: 1,  row: 8  },
-  { col: 2,  row: 8  },
-  { col: 3,  row: 8  },
-  { col: 4,  row: 8  },
-  { col: 5,  row: 8  },
-  { col: 6,  row: 8  },  // 7
-  { col: 6,  row: 9  },  // 8  — safe tile
-  { col: 6,  row: 10 },
-  { col: 6,  row: 11 },
-  { col: 6,  row: 12 },
-  { col: 6,  row: 13 },  // 12 — Blue start
-  { col: 7,  row: 13 },  // 13 — Blue start square (safe)
-  { col: 8,  row: 13 },
-  { col: 8,  row: 12 },
-  { col: 8,  row: 11 },
-  { col: 8,  row: 10 },
-  { col: 8,  row: 9  },
-  { col: 8,  row: 8  },  // 19
-  { col: 9,  row: 8  },
-  { col: 10, row: 8  },
-  { col: 11, row: 8  },
-  { col: 12, row: 8  },
-  { col: 13, row: 8  },  // 23
-  { col: 13, row: 7  },
-  { col: 13, row: 6  },  // 25 — safe tile
-  { col: 14, row: 6  },  // 26 — Green start
-  { col: 13, row: 6  },  // 26 corrected below
-  // ── Recalculating to match classic 15×15 Ludo path ──
-  // This will be overridden by the computed path below for accuracy.
-];
-
 /**
  * Classic Ludo main path — 52 tile coordinates in clockwise order.
  * Generated programmatically to match a standard 15x15 board.

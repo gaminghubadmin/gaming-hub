@@ -9,7 +9,13 @@ import type FeedbackText from "../ui/FeedbackText";
 import type MovePathOverlay from "../ui/MovePathOverlay";
 import { LudoRuleEngine } from "../engine/LudoRuleEngine";
 import { LudoAI } from "../ai/LudoAI";
-import { mainPathPixel, homeColPixel, HOME_COL_BASE } from "../data/boardLayout";
+import {
+  mainPathPixel,
+  homeColPixel,
+  HOME_COL_BASE,
+  HOME_FINISHED_POSITION,
+  START_POSITION,
+} from "../data/boardLayout";
 
 export interface LudoHistoryEntry {
   playerName: string;
@@ -19,7 +25,6 @@ export interface LudoHistoryEntry {
 
 export default class GameManager {
   private scene: Phaser.Scene;
-  private board: BoardManager;
   private tokenManager: TokenManager;
   private dice: DiceManager;
   private hud: HUDManager;
@@ -33,10 +38,11 @@ export default class GameManager {
   private history: LudoHistoryEntry[] = [];
   private mode: GameMode = "ai";
   private isProcessingMove = false;
+  private destroyed = false;
 
   constructor(
     scene: Phaser.Scene,
-    board: BoardManager,
+    _board: BoardManager,
     tokenManager: TokenManager,
     dice: DiceManager,
     hud: HUDManager,
@@ -46,7 +52,6 @@ export default class GameManager {
     pathOverlay: MovePathOverlay | null = null,
   ) {
     this.scene = scene;
-    this.board = board;
     this.tokenManager = tokenManager;
     this.dice = dice;
     this.hud = hud;
@@ -59,7 +64,11 @@ export default class GameManager {
   init(mode: GameMode = "ai", playerCount: 2 | 4 = 4): void {
     this.mode = mode;
     this.isProcessingMove = false;
+    this.destroyed = false;
     this.history = [];
+
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(false);
 
     this.state = this.ruleEngine.createInitialState(playerCount);
 
@@ -75,11 +84,16 @@ export default class GameManager {
       });
     }
 
-    this.scene.events.off(LudoEvents.DICE_ROLLED);
-    this.scene.events.off(LudoEvents.TOKEN_SELECTED);
+    this.scene.events.off(LudoEvents.DICE_ROLLED, this.onDiceRolled, this);
+    this.scene.events.off(LudoEvents.TOKEN_SELECTED, this.onTokenSelected, this);
 
     this.scene.events.on(LudoEvents.DICE_ROLLED, this.onDiceRolled, this);
     this.scene.events.on(LudoEvents.TOKEN_SELECTED, this.onTokenSelected, this);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.destroyed = true;
+      this.scene.events.off(LudoEvents.DICE_ROLLED, this.onDiceRolled, this);
+      this.scene.events.off(LudoEvents.TOKEN_SELECTED, this.onTokenSelected, this);
+    });
 
     this.startTurn();
   }
@@ -127,20 +141,34 @@ export default class GameManager {
       this.feedback.diceResult(value, diceFeedbackX, diceFeedbackY);
     }
 
-    // Extra turn feedback for rolling 6
-    if (value === 6 && this.feedback) {
-      this.feedback.extraTurn(diceFeedbackX, diceFeedbackY + 40);
+    // Check three-consecutive-sixes forfeit before computing legal moves
+    if (this.ruleEngine.isThreeSixesForfeit(this.state, value)) {
+      this.addLog(`${player.name} rolled three 6s! Turn forfeited.`);
+      this.feedback?.threeSixes(diceFeedbackX, diceFeedbackY + 40);
+      this.scene.time.delayedCall(1000, () => {
+        if (this.destroyed || this.state.winner) return;
+        this.state = this.ruleEngine.advanceTurnNoMove(this.state);
+        this.startTurn();
+      });
+      return;
     }
 
     this.legalMoves = this.ruleEngine.getLegalMoves(this.state, value);
 
     if (this.legalMoves.length === 0) {
       this.addLog("No moves available!");
+      this.feedback?.noMove(diceFeedbackX, diceFeedbackY + 40);
       this.scene.time.delayedCall(1000, () => {
+        if (this.destroyed || this.state.winner) return;
         this.state = this.ruleEngine.advanceTurnNoMove(this.state);
         this.startTurn();
       });
       return;
+    }
+
+    // Extra turn feedback only when rolling 6 actually yields a legal move
+    if (value === 6 && this.feedback) {
+      this.feedback.extraTurn(diceFeedbackX, diceFeedbackY + 40);
     }
 
     if (player.isAI) {
@@ -192,9 +220,9 @@ export default class GameManager {
     const player = this.ruleEngine.currentPlayer(this.state);
     const path = this.ruleEngine.buildMovePath(move.token, this.state.dice);
 
-    // Token entry feedback
+    // Token entry feedback at the player's actual start tile
     if (move.isEnter && this.feedback) {
-      const pos = this.getTokenPixel(player.color, 0);
+      const pos = this.getTokenPixel(player.color, START_POSITION[player.color]);
       this.feedback.entered(pos.x, pos.y);
     }
 
@@ -230,7 +258,8 @@ export default class GameManager {
       this.tokenManager.animateHomeEntry(move.token.id);
       if (this.feedback) {
         const player = this.ruleEngine.currentPlayer(this.state);
-        const pos = this.getTokenPixel(player.color, 57);
+        const homeGoalPos = HOME_COL_BASE[player.color] + HOME_FINISHED_POSITION;
+        const pos = this.getTokenPixel(player.color, homeGoalPos);
         this.feedback.home(pos.x, pos.y);
       }
     } else if (move.isSafe) {
@@ -262,6 +291,9 @@ export default class GameManager {
 
     this.addLog(`${name} WINS THE GAME!`);
     this.tokenManager.celebrateWinner(winnerColor as any);
+
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(true);
 
     this.scene.events.emit(LudoEvents.GAME_OVER, {
       winner: winnerColor,

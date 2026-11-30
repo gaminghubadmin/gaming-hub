@@ -1,5 +1,5 @@
 import type { LudoGameState, TokenMove, PlayerColor } from "../types/ludo.types";
-import { HOME_COL_BASE } from "../data/boardLayout";
+import { HOME_COL_BASE, SAFE_TILES, START_POSITION } from "../data/boardLayout";
 
 export class LudoAI {
   /**
@@ -8,7 +8,7 @@ export class LudoAI {
   chooseMove(
     state: LudoGameState,
     legalMoves: TokenMove[],
-    difficulty: "easy" | "medium" | "hard"
+    difficulty: "easy" | "medium" | "hard",
   ): TokenMove | null {
     if (legalMoves.length === 0) return null;
     if (legalMoves.length === 1) return legalMoves[0]!;
@@ -41,7 +41,7 @@ export class LudoAI {
     const finishes = legalMoves.filter((m) => m.isFinish);
     if (finishes.length > 0) return this.chooseRandomMove(finishes);
 
-    // Priority 4: Standard forward movement (prefer token furthest along path)
+    // Priority 4: Standard forward movement (prefer token furthest along its color's track)
     return this.chooseFarthestMove(legalMoves);
   }
 
@@ -61,13 +61,21 @@ export class LudoAI {
       // 3. Reaching the home destination
       if (move.isFinish) score += 80;
 
-      // 4. Moving to a safe tile
-      if (move.isSafe) score += 20;
+      // 4. Moving to a safe tile (or entering home column)
+      if (move.isSafe || move.toPosition >= HOME_COL_BASE[move.token.color]) {
+        score += 20;
+      }
 
-      // 5. Prefer moving tokens that are already far along to complete them
-      score += move.fromPosition * 0.5;
+      // 5. Prefer advancing tokens that are already further along their color-relative path
+      const progress = this.tokenProgress(move.token.color, move.fromPosition);
+      score += progress * 0.5;
 
-      // 6. Danger avoidance: Check if ending position puts this token in immediate danger
+      // 6. Reward escaping immediate danger
+      if (move.fromPosition >= 0 && this.isTileThreatened(state, move.fromPosition, move.token.color)) {
+        score += 35;
+      }
+
+      // 7. Danger avoidance: penalize landing on an unprotected threatened tile
       if (this.isTileThreatened(state, move.toPosition, move.token.color)) {
         score -= 50;
       }
@@ -81,25 +89,43 @@ export class LudoAI {
     return bestMove;
   }
 
+  /** Color-relative distance traveled: 0 in yard, 1..51 on main track, 52..57 in home column. */
+  tokenProgress(color: PlayerColor, position: number): number {
+    if (position < 0) return 0;
+    const homeBase = HOME_COL_BASE[color];
+    if (position >= homeBase) {
+      return 52 + (position - homeBase);
+    }
+    const startPos = START_POSITION[color];
+    return 1 + ((position - startPos + 52) % 52);
+  }
+
   private chooseFarthestMove(legalMoves: TokenMove[]): TokenMove {
     let best = legalMoves[0]!;
+    let bestProg = this.tokenProgress(best.token.color, best.fromPosition);
     for (const m of legalMoves) {
-      if (m.fromPosition > best.fromPosition) {
+      const prog = this.tokenProgress(m.token.color, m.fromPosition);
+      if (prog > bestProg) {
         best = m;
+        bestProg = prog;
       }
     }
     return best;
   }
 
-  private isTileThreatened(state: LudoGameState, pos: number, ownColor: string): boolean {
-    // Home column is safe
-    if (pos >= HOME_COL_BASE[ownColor as PlayerColor]) return false;
+  isTileThreatened(state: LudoGameState, pos: number, ownColor: PlayerColor): boolean {
+    // Yard, home column, and safe star/start tiles cannot be captured
+    if (pos < 0 || pos >= HOME_COL_BASE[ownColor] || SAFE_TILES.has(pos)) {
+      return false;
+    }
 
-    // Check distance of opponent tokens behind this position
+    // Check distance of active opponent tokens on the main track (0..51) behind this tile
     for (const player of state.players) {
       if (player.color === ownColor) continue;
+      const oppHomeBase = HOME_COL_BASE[player.color];
       for (const t of player.tokens) {
         if (t.state !== "active") continue;
+        if (t.position < 0 || t.position >= oppHomeBase) continue;
         const dist = (pos - t.position + 52) % 52;
         if (dist >= 1 && dist <= 6) return true;
       }

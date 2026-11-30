@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import { GameWrapper } from "../../components/GameWrapper";
 import { LudoPhaserGame } from "./LudoPhaserGame";
 import { useMultiplayerStore } from "../../store/multiplayerStore";
@@ -16,27 +16,48 @@ export const LudoGame: React.FC<LudoGameProps> = ({ mode: initialMode, stake, on
   const room = useMultiplayerStore((s) => s.room);
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const isSpectator = useMultiplayerStore((s) => s.isSpectator);
+  const storeWinner = useMultiplayerStore((s) => s.winner);
   const [showMobilePanel, setShowMobilePanel] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [localGameOver, setLocalGameOver] = useState(false);
+
+  const handleSceneReady = useCallback(() => setSceneReady(true), []);
+  const handleGameOver = useCallback((isOver: boolean) => setLocalGameOver(isOver), []);
 
   const [isPlaying, setIsPlaying] = useState(isMultiplayer);
   const [playMode, setPlayMode] = useState<"ai" | "pvp">(isMultiplayer ? "pvp" : "ai");
 
   const participants = room?.players ?? [];
   const maxPlayers = room?.maxPlayers ?? 2;
-  const onlinePlayers = isMultiplayer && maxPlayers > 0 ? maxPlayers : 2;
+  const onlinePlayers = isMultiplayer
+    ? (participants.length > 0 ? participants.length : (maxPlayers > 0 ? maxPlayers : 2))
+    : 2;
   const seat = isMultiplayer ? (isSpectator ? null : mySeat) : null;
-  const names = isMultiplayer
-    ? [...participants]
-        .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
-        .map((p) => p.displayName)
-    : [];
+  const namesKey = isMultiplayer
+    ? participants.map((p) => `${p.seat ?? 0}:${p.displayName}`).sort().join("|")
+    : "";
+  const names = useMemo(() => {
+    if (!isMultiplayer) return [];
+    return [...participants]
+      .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
+      .map((p) => p.displayName);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMultiplayer, namesKey]);
 
-  const startGame = () => setIsPlaying(true);
-  const resetGame = () => setIsPlaying(false);
+  const isGameOver = localGameOver || (isMultiplayer && Boolean(storeWinner));
+
+  const startGame = () => {
+    setLocalGameOver(false);
+    setIsPlaying(true);
+  };
+  const resetGame = () => {
+    setLocalGameOver(false);
+    setIsPlaying(false);
+  };
 
   const handleReplay = () => {
     if (isMultiplayer) {
-      void useMultiplayerStore.getState().rematch();
+      void useMultiplayerStore.getState().requestRematch();
     } else {
       resetGame();
     }
@@ -44,7 +65,16 @@ export const LudoGame: React.FC<LudoGameProps> = ({ mode: initialMode, stake, on
 
   if (isPlaying) {
     return (
-      <GameWrapper title="Ludo Champion" gameId="ludo" mode={initialMode} stake={stake} onBack={onBack} isFullscreen>
+      <GameWrapper
+        title="Ludo Champion"
+        gameId="ludo"
+        mode={initialMode}
+        stake={stake}
+        onBack={onBack}
+        isFullscreen
+        isGameOver={isGameOver}
+        readyForMultiplayer={sceneReady}
+      >
         <div className="relative flex flex-col lg:flex-row items-center justify-center gap-2 sm:gap-4 w-full h-full p-0 sm:p-2 lg:p-3 overflow-hidden">
           <div className={`flex flex-col items-center gap-2 sm:gap-4 w-full h-full justify-center overflow-hidden ${isMultiplayer ? "lg:flex-1 lg:min-w-0 lg:min-h-0" : ""}`}>
             <LudoPhaserGame
@@ -53,6 +83,9 @@ export const LudoGame: React.FC<LudoGameProps> = ({ mode: initialMode, stake, on
               online={isMultiplayer}
               seat={seat}
               names={names}
+              onExit={onBack}
+              onSceneReady={handleSceneReady}
+              onGameOver={handleGameOver}
             />
             {!isMultiplayer && (
               <button

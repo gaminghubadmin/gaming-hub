@@ -11,7 +11,6 @@ export class MovePathOverlay {
   private scene: Phaser.Scene;
   private graphics: Phaser.GameObjects.Graphics;
   private pathPulseTween: Phaser.Tweens.Tween | null = null;
-  private targetRingTween: Phaser.Tweens.Tween | null = null;
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;

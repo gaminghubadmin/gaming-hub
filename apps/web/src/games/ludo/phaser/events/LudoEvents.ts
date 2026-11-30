@@ -17,6 +17,7 @@ export const LudoEvents = {
 
   // Game
   GAME_OVER:           "ludo:game-over",
+  PLAYER_WIN:          "ludo:player-win",
   VALID_MOVES_READY:   "ludo:valid-moves-ready",
   NO_VALID_MOVES:      "ludo:no-valid-moves",
 

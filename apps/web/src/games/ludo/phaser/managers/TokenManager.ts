@@ -636,12 +636,7 @@ export default class TokenManager {
   }
 
   private getPixelForToken(token: Token): { x: number; y: number } {
-    if (token.position === -1) return yardSpawnPixel(token.color, token.index);
-    const homeBase = HOME_COL_BASE[token.color];
-    if (token.position >= homeBase) {
-      return homeColPixel(token.color, token.position - homeBase);
-    }
-    return mainPathPixel(token.position);
+    return this.positionToPixel(token.color, token.position, token.index);
   }
 
   private positionToPixel(color: PlayerColor, pos: number, tokenIndex: number): { x: number; y: number } {

@@ -31,6 +31,11 @@ export default class HUDManager {
   private turnBannerBg!: Phaser.GameObjects.Graphics;
   private turnBannerText!: Phaser.GameObjects.Text;
   private turnSubText!: Phaser.GameObjects.Text;
+  private turnTimerText!: Phaser.GameObjects.Text;
+  private turnTimerDeadlineMs: number | null = null;
+  private turnTimerWarningMs = 5000;
+  private turnTimerPaused = false;
+  private turnTimerEvent: Phaser.Time.TimerEvent | null = null;
 
   private selectionBannerContainer!: Phaser.GameObjects.Container;
   private selectionBannerText!: Phaser.GameObjects.Text;
@@ -40,13 +45,12 @@ export default class HUDManager {
   private logLines: Phaser.GameObjects.Text[] = [];
   private currentTurnIndex = 0;
   private totalPlayers = 4;
-  private mySeat = 0;
+  private mySeat: number | null = 0;
 
   private soundOn = true;
   private onSoundToggle: (() => void) | null = null;
   private soundBtnContainer!: Phaser.GameObjects.Container;
   private soundBtnGfx!: Phaser.GameObjects.Graphics;
-  private soundIconText!: Phaser.GameObjects.Text;
 
   private static readonly MAX_LOG = 6;
 
@@ -302,12 +306,76 @@ export default class HUDManager {
       fontFamily: "Outfit, sans-serif",
     }).setOrigin(0.5);
 
+    this.turnTimerText = this.scene.add.text(w / 2 - 14, 0, "", {
+      fontSize: this.isPortrait ? "11.5px" : "13.5px",
+      color: "#cbd5e1",
+      fontFamily: "Outfit, sans-serif",
+      fontStyle: "bold",
+    }).setOrigin(1, 0.5).setVisible(false);
+
     this.turnBannerContainer = this.scene.add.container(bx, by, [
       this.turnBannerBg,
       this.turnBannerText,
       this.turnSubText,
+      this.turnTimerText,
     ]);
     this.turnBannerContainer.setDepth(depth + 1);
+
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.stopTurnTimer();
+    });
+  }
+
+  /** Show or hide a live turn countdown badge inside the turn banner. */
+  setTurnTimer(remainingMs: number | null, warningThresholdMs = 5000, paused = false): void {
+    this.turnTimerWarningMs = warningThresholdMs;
+    this.turnTimerPaused = paused;
+    if (!this.turnTimerText) return;
+
+    if (paused) {
+      this.stopTurnTimer();
+      this.turnTimerText.setText("⏸ PAUSED").setColor("#fbbf24").setVisible(true);
+      return;
+    }
+
+    if (remainingMs == null || remainingMs <= 0) {
+      this.stopTurnTimer();
+      this.turnTimerText.setVisible(false);
+      return;
+    }
+
+    this.turnTimerDeadlineMs = Date.now() + remainingMs;
+    this.renderTurnTimer();
+
+    if (!this.turnTimerEvent) {
+      this.turnTimerEvent = this.scene.time.addEvent({
+        delay: 250,
+        loop: true,
+        callback: () => this.renderTurnTimer(),
+      });
+    }
+  }
+
+  private renderTurnTimer(): void {
+    if (!this.turnTimerText || this.turnTimerPaused) return;
+    if (this.turnTimerDeadlineMs == null) {
+      this.turnTimerText.setVisible(false);
+      return;
+    }
+    const remMs = Math.max(0, this.turnTimerDeadlineMs - Date.now());
+    const secs = Math.ceil(remMs / 1000);
+    this.turnTimerText
+      .setText(`⏱ ${secs}s`)
+      .setColor(remMs <= this.turnTimerWarningMs ? "#f87171" : "#cbd5e1")
+      .setVisible(true);
+  }
+
+  private stopTurnTimer(): void {
+    this.turnTimerDeadlineMs = null;
+    if (this.turnTimerEvent) {
+      this.turnTimerEvent.remove(false);
+      this.turnTimerEvent = null;
+    }
   }
 
   private drawTurnBannerBg(color: number, w = this.isPortrait ? 420 : 490, h = this.isPortrait ? 42 : 56): void {
@@ -701,7 +769,7 @@ export default class HUDManager {
     this.currentTurnIndex = playerIndex;
     const activeColor = this.playerCards[playerIndex]?.color ?? this.activeColors[playerIndex] ?? (this.totalPlayers === 2 ? (playerIndex === 1 ? "blue" : "green") : ORDERED_COLORS[playerIndex % 4]!);
     const c = LUDO_DESIGN_CONFIG.colors[activeColor] ?? LUDO_DESIGN_CONFIG.colors.red;
-    const isMyTurn = this.mySeat === playerIndex;
+    const isMyTurn = this.mySeat !== null && this.mySeat === playerIndex;
 
     // Broadcast turn changed so Dice dais syncs
     this.scene.events.emit(LudoEvents.TURN_CHANGED, { playerIndex, color: activeColor });
@@ -795,7 +863,7 @@ export default class HUDManager {
     card.tokenCountText.setText(String(activeCount));
   }
 
-  setMySeat(seat: number): void {
+  setMySeat(seat: number | null): void {
     this.mySeat = seat;
   }
 
@@ -855,7 +923,8 @@ export default class HUDManager {
   }
 
   setLogs(logs: string[]): void {
-    const trimmed = logs.slice(-HUDManager.MAX_LOG).reverse();
+    // Authoritative LudoEngine prepends newest logs at index 0.
+    const trimmed = logs.slice(0, HUDManager.MAX_LOG);
     this.logLines.forEach((line, i) => {
       const text = trimmed[i] ?? "";
       line.setText(text ? `▸ ${text.replace(/^▸\s*/, "")}` : "");

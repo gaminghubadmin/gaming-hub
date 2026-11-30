@@ -128,10 +128,10 @@ export class LudoRuleEngine {
     }
 
     // Extra turn on 6 (unless three-sixes rule applies)
-    const extraTurn = state.dice === 6;
-    if (extraTurn && !(this.settings.allowThreeSixRule && next.consecutiveSixes >= 3)) {
+    const nextStreak = state.dice === 6 ? state.consecutiveSixes + 1 : 0;
+    if (state.dice === 6 && !(this.settings.allowThreeSixRule && nextStreak >= 3)) {
       next.phase = "rolling";
-      next.consecutiveSixes = state.consecutiveSixes + 1;
+      next.consecutiveSixes = nextStreak;
       return next;
     }
 
@@ -142,6 +142,14 @@ export class LudoRuleEngine {
     next.turnCount++;
 
     return next;
+  }
+
+  /**
+   * Mirrors the server engine's 3-consecutive-sixes forfeit:
+   * rolling a 3rd consecutive 6 cancels the turn immediately before any move.
+   */
+  isThreeSixesForfeit(state: LudoGameState, dice: number): boolean {
+    return this.settings.allowThreeSixRule && dice === 6 && state.consecutiveSixes + 1 >= 3;
   }
 
   // ─── Turn advancement ───────────────────────────────────────────────────────

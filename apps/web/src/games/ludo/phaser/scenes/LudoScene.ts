@@ -32,6 +32,8 @@ export default class LudoScene extends Phaser.Scene {
   private feedback!: FeedbackText;
   private countdown!: CountdownOverlay;
   private pathOverlay!: MovePathOverlay;
+  private activeOnline = false;
+  private activePlayerCount = 2;
 
   constructor() {
     super("LudoScene");
@@ -45,6 +47,9 @@ export default class LudoScene extends Phaser.Scene {
     const names       = (this.registry.get("names") as string[] | undefined) ?? [];
     const online      = (this.registry.get("online") as boolean | undefined) ?? false;
     const isReconnect = (this.registry.get("reconnect") as boolean | undefined) ?? false;
+
+    this.activeOnline = online;
+    this.activePlayerCount = playerCount;
 
     const settings: LudoSettings = {
       ...DEFAULT_SETTINGS,
@@ -104,13 +109,13 @@ export default class LudoScene extends Phaser.Scene {
     // 6. HUD & UI
     this.hud = new HUDManager(this);
     this.hud.create(playerCount, isPortrait, activeColors);
-    this.hud.setMySeat(online ? (mySeat ?? 0) : 0);
+    this.hud.setMySeat(online ? mySeat : 0);
     if (names.length > 0) this.hud.setNames(names);
     this.hud.applyColors(activeColors);
 
-    // Sound toggle
+    // Sound toggle actually mutes/unmutes AudioManager
     this.hud.setSoundToggleCallback(() => {
-      this.audio.play("roll");
+      this.audio.toggleMute();
     });
 
     // 7. Dice
@@ -140,6 +145,7 @@ export default class LudoScene extends Phaser.Scene {
           names,
           this.feedback,
           this.pathOverlay,
+          playerCount === 4 ? 4 : 2,
         );
         this.multiplayerDriver.start();
       } else {
@@ -207,6 +213,28 @@ export default class LudoScene extends Phaser.Scene {
       const history = this.gameManager?.getHistory() ?? [];
       this.winnerPopup.show(payload.playerName, history);
     });
+
+    this.events.on(LudoEvents.PLAYER_WIN, () => {
+      this.audio.play("win");
+    });
+
+    const onSceneReady = this.registry.get("onSceneReady");
+    if (typeof onSceneReady === "function") onSceneReady();
+  }
+
+  public syncRoomProps(props: { players: number; seat: number | null; names: string[] }): void {
+    if (this.activeOnline && props.players !== this.activePlayerCount && props.players >= 2) {
+      this.scene.restart();
+      return;
+    }
+    if (this.hud) {
+      if (this.activeOnline) this.hud.setMySeat(props.seat);
+      if (props.names.length > 0) this.hud.setNames(props.names);
+    }
+    if (this.multiplayerDriver) {
+      this.multiplayerDriver.setMySeat(props.seat);
+      if (props.names.length > 0) this.multiplayerDriver.setNames(props.names);
+    }
   }
 }
 

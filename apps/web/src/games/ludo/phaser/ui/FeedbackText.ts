@@ -152,6 +152,28 @@ export class FeedbackText {
       duration: 850,
     });
   }
+
+  /** Three consecutive sixes forfeit feedback. */
+  threeSixes(x: number, y: number): void {
+    this.float("THREE 6s! FORFEIT", x, y, {
+      color: "#f87171",
+      bgColor: 0x450a0a,
+      borderColor: 0xef4444,
+      fontSize: "15px",
+      duration: 1100,
+    });
+  }
+
+  /** No legal moves available feedback. */
+  noMove(x: number, y: number): void {
+    this.float("NO MOVES", x, y, {
+      color: "#94a3b8",
+      bgColor: 0x0f172a,
+      borderColor: 0x475569,
+      fontSize: "14px",
+      duration: 900,
+    });
+  }
 }
 
 export default FeedbackText;

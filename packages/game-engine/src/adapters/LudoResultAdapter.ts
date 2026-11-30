@@ -1,5 +1,11 @@
 import type { JsonObject, StandardMatchResult } from "@gaming-hub/shared";
 import type { EngineInstance, GameAction } from "../types";
+import {
+  HOME_COL_BASE,
+  HOME_FINISHED_POSITION,
+  START_POSITION,
+} from "../ludo/board";
+import type { LudoColor } from "../ludo/types";
 import type {
   IGameResultAdapter,
   PlayerParticipant,
@@ -7,19 +13,53 @@ import type {
   ValidationOutput,
 } from "./IGameResultAdapter";
 
-const START_POSITION: Record<string, number> = {
+const LEGACY_START_POSITION: Record<string, number> = {
   red: 0,
   green: 13,
   yellow: 26,
   blue: 39,
 };
 
-const HOME_COL_BASE: Record<string, number> = {
+const LEGACY_HOME_COL_BASE: Record<string, number> = {
   red: 100,
   green: 200,
   yellow: 300,
   blue: 400,
 };
+
+function computeTokenProgress(token: any, color: string): { finished: boolean; progress: number } {
+  const canonicalBase = HOME_COL_BASE[color as LudoColor] ?? 52;
+  const canonicalStart = START_POSITION[color as LudoColor] ?? 0;
+  const pos = Number(token?.position);
+
+  // Real authoritative LudoTokenView tokens always carry `state: "yard" | "active" | "finished"`.
+  if (typeof token?.state === "string") {
+    if (token.state === "finished" || pos >= canonicalBase + HOME_FINISHED_POSITION) {
+      return { finished: true, progress: 57 };
+    }
+    if (token.state === "yard" || !Number.isFinite(pos) || pos < 0) {
+      return { finished: false, progress: 0 };
+    }
+    if (pos >= canonicalBase) {
+      return { finished: false, progress: Math.min(56, 52 + Math.max(0, pos - canonicalBase)) };
+    }
+    return { finished: false, progress: 1 + ((pos - canonicalStart + 52) % 52) };
+  }
+
+  // Fallback compatibility for legacy synthetic test fixtures (`isFinished` / `isHome` + 100-based home columns).
+  if (token?.isFinished) {
+    return { finished: true, progress: 57 };
+  }
+  if (token?.isHome) {
+    const base = pos >= 100 ? (LEGACY_HOME_COL_BASE[color] ?? 100) : canonicalBase;
+    return { finished: false, progress: 51 + Math.max(0, pos - base) };
+  }
+  if (Number.isFinite(pos) && pos >= 0) {
+    const startPos = LEGACY_START_POSITION[color] ?? canonicalStart;
+    return { finished: false, progress: (pos - startPos + 52) % 52 };
+  }
+  return { finished: false, progress: 0 };
+}
 
 export class LudoResultAdapter implements IGameResultAdapter {
   public readonly gameId = "ludo" as const;
@@ -37,21 +77,15 @@ export class LudoResultAdapter implements IGameResultAdapter {
 
   public getCurrentScore(state: JsonObject, seat: number): number {
     const s = state as any;
-    if (s.players && s.players[seat]) {
-      const p = s.players[seat];
-      let totalProgress = 0;
-      for (const t of p.tokens || []) {
-        if (t.isFinished) {
-          totalProgress += 57;
-        } else if (t.isHome) {
-          const base = HOME_COL_BASE[p.color] ?? 100;
-          totalProgress += 51 + (t.position - base);
-        } else if (t.position >= 0) {
-          const startPos = START_POSITION[p.color] ?? 0;
-          totalProgress += (t.position - startPos + 52) % 52;
+    if (Array.isArray(s.players)) {
+      const p = s.players.find((entry: any) => entry?.seat === seat) ?? s.players[seat];
+      if (p) {
+        let totalProgress = 0;
+        for (const t of p.tokens || []) {
+          totalProgress += computeTokenProgress(t, p.color).progress;
         }
+        return totalProgress;
       }
-      return totalProgress;
     }
     if (s.scores && s.scores[seat] !== undefined) return Number(s.scores[seat]) || 0;
     return 0;
@@ -75,21 +109,10 @@ export class LudoResultAdapter implements IGameResultAdapter {
       let totalProgress = 0;
       let maxProgress = 0;
       for (const t of p.tokens || []) {
-        if (t.isFinished) {
-          finishedCount++;
-          totalProgress += 57;
-          maxProgress = Math.max(maxProgress, 57);
-        } else if (t.isHome) {
-          const base = HOME_COL_BASE[p.color] ?? 100;
-          const prog = 51 + (t.position - base);
-          totalProgress += prog;
-          maxProgress = Math.max(maxProgress, prog);
-        } else if (t.position >= 0) {
-          const startPos = START_POSITION[p.color] ?? 0;
-          const dist = (t.position - startPos + 52) % 52;
-          totalProgress += dist;
-          maxProgress = Math.max(maxProgress, dist);
-        }
+        const { finished, progress } = computeTokenProgress(t, p.color);
+        if (finished) finishedCount++;
+        totalProgress += progress;
+        maxProgress = Math.max(maxProgress, progress);
       }
       return { seat: p.seat, finishedCount, totalProgress, maxProgress };
     });

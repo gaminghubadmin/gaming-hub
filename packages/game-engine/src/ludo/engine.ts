@@ -321,6 +321,10 @@ export class LudoEngine extends MultiplayerGameEngine<
         phase: "finished",
         winnerSeats: [player.seat],
         finished: true,
+        gameOver: true,
+        endReason: "win",
+        turnStartedAtMs: null,
+        matchStartedAtMs: null,
         legalMoves: [],
         lastMove,
         logs: this.log(state, `🏆 ${this.seatName(player.seat)} finished all 4 tokens and wins!`),
@@ -543,6 +547,14 @@ export class LudoEngine extends MultiplayerGameEngine<
     return [message, ...state.logs].slice(0, MAX_LOGS);
   }
 
+  protected override onMatchTimerExpired(state: LudoServerState): EngineActionResult<LudoServerState> {
+    const result = super.onMatchTimerExpired(state);
+    if (result.ok) {
+      result.state.phase = "finished";
+    }
+    return result;
+  }
+
   /**
    * Deterministic timeout winner resolution for Ludo:
    * 1. Most finished tokens (tokens in Home triangle).
@@ -557,21 +569,29 @@ export class LudoEngine extends MultiplayerGameEngine<
       let finishedCount = 0;
       let totalProgress = 0;
       let maxProgress = 0;
+      const base = HOME_COL_BASE[p.color] ?? 52;
+      const startPos = START_POSITION[p.color] ?? 0;
+
       for (const t of p.tokens) {
-        if (t.isFinished) {
+        const legacy = t as unknown as { isFinished?: boolean; isHome?: boolean };
+        const isFinished =
+          t.state === "finished" ||
+          Boolean(legacy.isFinished) ||
+          (t.position >= base + HOME_FINISHED_POSITION && t.position < 100);
+
+        if (isFinished) {
           finishedCount++;
           totalProgress += 57;
           maxProgress = Math.max(maxProgress, 57);
-        } else if (t.isHome) {
-          // Token is in home column
-          const base = HOME_COL_BASE[p.color] ?? 100;
-          const prog = 51 + (t.position - base);
+        } else if (t.position >= base || Boolean(legacy.isHome)) {
+          // Token is in color-specific home column (52..56 progress steps)
+          const stepOffset = t.position >= 100 ? (t.position % 100) : (t.position - base);
+          const prog = Math.min(56, 52 + Math.max(0, stepOffset));
           totalProgress += prog;
           maxProgress = Math.max(maxProgress, prog);
-        } else if (t.position >= 0) {
-          // Token is on main track
-          const startPos = START_POSITION[p.color];
-          const dist = (t.position - startPos + 52) % 52;
+        } else if (t.state !== "yard" && t.position >= 0) {
+          // Token is active on main 52-tile circular track (1..51 progress steps)
+          const dist = 1 + ((t.position - startPos + 52) % 52);
           totalProgress += dist;
           maxProgress = Math.max(maxProgress, dist);
         }
