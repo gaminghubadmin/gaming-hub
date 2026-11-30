@@ -30,11 +30,70 @@ import { broadcastAdminAnalytics } from "./socketBridge";
 import { TournamentAnalyticsCache } from "./tournamentAnalyticsCache";
 
 // ---------------------------------------------------------------------------
-// Scheduler State & Game-Tier Matrix Stores
+// Scheduler State & Game-Tier Matrix Stores (persisted to SiteSetting)
 // ---------------------------------------------------------------------------
+
+const SCHEDULER_PAUSED_SETTING_KEY = "tournament_scheduler.paused";
+const GAME_TIER_MATRIX_SETTING_KEY = "tournament_scheduler.gameTierMatrix";
+const SCHEDULER_SETTING_CATEGORY = "tournament_scheduler";
+const STATE_HYDRATE_TTL_MS = 30_000;
 
 let schedulerPaused = false;
 const gameTierMatrixStore = new Map<string, Record<string, boolean>>();
+let lastHydratedAt = 0;
+
+export async function hydrateHourlySchedulerState(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && lastHydratedAt > 0 && now - lastHydratedAt < STATE_HYDRATE_TTL_MS) {
+    return;
+  }
+  try {
+    const rows = await prisma.siteSetting.findMany({
+      where: { key: { in: [SCHEDULER_PAUSED_SETTING_KEY, GAME_TIER_MATRIX_SETTING_KEY] } },
+      select: { key: true, value: true },
+    });
+    for (const row of rows) {
+      if (row.key === SCHEDULER_PAUSED_SETTING_KEY && typeof row.value === "boolean") {
+        schedulerPaused = row.value;
+      } else if (
+        row.key === GAME_TIER_MATRIX_SETTING_KEY &&
+        row.value &&
+        typeof row.value === "object" &&
+        !Array.isArray(row.value)
+      ) {
+        for (const [gameId, tiers] of Object.entries(row.value as Record<string, unknown>)) {
+          if (tiers && typeof tiers === "object" && !Array.isArray(tiers)) {
+            gameTierMatrixStore.set(gameId, tiers as Record<string, boolean>);
+          }
+        }
+      }
+    }
+    lastHydratedAt = now;
+  } catch {
+    // Preserve in-memory state if DB is temporarily unavailable (e.g. unit tests)
+  }
+}
+
+function persistSchedulerSetting(key: string, value: Prisma.InputJsonValue, updatedBy?: string): void {
+  void prisma.siteSetting
+    .upsert({
+      where: { key },
+      create: {
+        key,
+        category: SCHEDULER_SETTING_CATEGORY,
+        value,
+        secret: false,
+        updatedBy: updatedBy ?? null,
+      },
+      update: {
+        value,
+        updatedBy: updatedBy ?? null,
+      },
+    })
+    .catch((err) => {
+      console.error(`[HOURLY_SCHEDULER] Failed to persist setting ${key}:`, err);
+    });
+}
 
 export function isHourlySchedulerPaused(): boolean {
   return schedulerPaused;
@@ -42,6 +101,8 @@ export function isHourlySchedulerPaused(): boolean {
 
 export function setHourlySchedulerPaused(paused: boolean, adminId?: string, reason?: string): void {
   schedulerPaused = paused;
+  lastHydratedAt = Date.now();
+  persistSchedulerSetting(SCHEDULER_PAUSED_SETTING_KEY, paused, adminId);
   audit({
     actorType: adminId ? "user" : "system",
     actorId: adminId ?? null,
@@ -85,6 +146,13 @@ export function updateGameTierAvailabilityMatrix(
   for (const [gameId, tiers] of Object.entries(matrix)) {
     gameTierMatrixStore.set(gameId, tiers);
   }
+  lastHydratedAt = Date.now();
+  const persistedMatrix = getGameTierAvailabilityMatrix();
+  persistSchedulerSetting(
+    GAME_TIER_MATRIX_SETTING_KEY,
+    persistedMatrix as unknown as Prisma.InputJsonValue,
+    adminId,
+  );
   audit({
     actorType: adminId ? "user" : "system",
     actorId: adminId ?? null,
@@ -92,9 +160,9 @@ export function updateGameTierAvailabilityMatrix(
     category: "game",
     targetType: "system",
     targetId: "game-tier-matrix",
-    meta: { matrix, timestamp: new Date().toISOString() },
+    meta: { matrix: persistedMatrix, timestamp: new Date().toISOString() },
   });
-  return getGameTierAvailabilityMatrix();
+  return persistedMatrix;
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +216,7 @@ export interface HourlyScheduleResult {
  * current clock-hour slot.  If not, creates one atomically.
  */
 export async function scheduleHourlyTournaments(): Promise<HourlyScheduleResult> {
+  await hydrateHourlySchedulerState();
   const result: HourlyScheduleResult = { created: 0, skipped: 0, errors: [] };
 
   if (schedulerPaused) {
@@ -227,6 +296,7 @@ export async function scheduleHourlyTournaments(): Promise<HourlyScheduleResult>
  * Retrieves the current status and metadata of the hourly scheduler.
  */
 export async function getHourlySchedulerInfo(): Promise<TournamentSchedulerInfo> {
+  await hydrateHourlySchedulerState();
   const activeTiersCount = await prisma.tournamentTier.count({ where: { isActive: true } });
   const now = new Date();
   const nextRunAt = new Date(truncateToHour(now).getTime() + 60 * 60 * 1000).toISOString();
@@ -244,6 +314,7 @@ export async function getHourlySchedulerInfo(): Promise<TournamentSchedulerInfo>
  * Generates preview of upcoming hourly tournament slots across active tiers and games.
  */
 export async function getHourlySchedulerPreview(hoursAhead = 6): Promise<SchedulerPreviewSlot[]> {
+  await hydrateHourlySchedulerState();
   const activeTiers = await prisma.tournamentTier.findMany({
     where: { isActive: true },
     orderBy: { sortOrder: "asc" },
@@ -370,7 +441,7 @@ async function createTierSlotIfAbsent(
     snapshottedAt: new Date().toISOString(),
   };
 
-  const tournamentTitle = `${tier.name} Hourly — ${formatGameName(gameId)} — ${formatSlotLabel(currentSlotHour)}`;
+  const tournamentTitle = `${tier.name} Hourly — ${formatGameName(gameId)} — ${formatSlotLabel(startTime)}`;
 
   await prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {

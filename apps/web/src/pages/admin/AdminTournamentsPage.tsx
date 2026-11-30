@@ -724,17 +724,8 @@ export function AdminTournamentsPage() {
         status: reportStatus,
       });
       flash(`Downloaded CSV for ${reportType.replace(/_/g, ' ')} Report`);
-    } catch {
-      const url = adminTournamentsApi.getExportCsvUrl({
-        reportType,
-        timeFilter: reportTimeFilter,
-        fromDate: reportTimeFilter === 'custom' ? reportFromDate : undefined,
-        toDate: reportTimeFilter === 'custom' ? reportToDate : undefined,
-        gameId: reportGame,
-        tier: reportTier,
-        status: reportStatus,
-      });
-      window.open(url, '_blank');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download CSV report');
     }
   };
 
@@ -895,9 +886,13 @@ export function AdminTournamentsPage() {
     }
   };
 
-  const handleExport = (format: 'csv' | 'json') => {
-    const url = `/api/admin/tournaments/export?format=${format}`;
-    window.open(url, '_blank');
+  const handleExport = async (format: 'csv' | 'json') => {
+    try {
+      await adminTournamentsApi.downloadTournamentsExport(format);
+      flash(`Exported tournaments as ${format.toUpperCase()}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to export tournaments (${format.toUpperCase()})`);
+    }
   };
 
   const formatGame = (gameId: string) => gameById.get(gameId as GameId)?.name ?? gameId;

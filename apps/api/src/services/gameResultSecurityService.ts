@@ -2,7 +2,7 @@ import { prisma } from "@gaming-hub/db";
 import { AppError } from "@gaming-hub/shared";
 import { isValidInternalApiKey } from "../lib/internalAuth";
 import { SettlementService } from "./settlementService";
-import { processMatchResult } from "./tournamentEngine";
+import { processMatchResult, resolveTournamentMatchWinnerFromSlot } from "./tournamentEngine";
 
 export class GameResultSecurityService {
   /**
@@ -133,11 +133,12 @@ export class GameResultSecurityService {
     tournamentId: string;
     matchId: string;
     roundId: string;
-    winnerId: string;
+    winnerId?: string;
     loserId?: string;
     caller: "INTERNAL_SOCKET" | "ADMIN" | "CLIENT";
     internalKey?: string;
     scores?: Record<string, number>;
+    isDraw?: boolean;
   }) {
     if (params.caller === "CLIENT") {
       throw new AppError("FORBIDDEN", "Clients cannot directly advance tournament brackets", 403);
@@ -163,7 +164,16 @@ export class GameResultSecurityService {
       throw new AppError("NOT_FOUND", "Tournament round not found", 404);
     }
 
-    const isWinnerRegistered = tournament.players.some((p) => p.userId === params.winnerId);
+    const resolved = await resolveTournamentMatchWinnerFromSlot({
+      tournamentId: params.tournamentId,
+      roundId: params.roundId,
+      winnerId: params.winnerId,
+      loserId: params.loserId,
+      scores: params.scores,
+      isDraw: params.isDraw,
+    });
+
+    const isWinnerRegistered = tournament.players.some((p) => p.userId === resolved.winnerId);
     if (!isWinnerRegistered) {
       throw new AppError("VALIDATION_ERROR", "Winner is not registered in this tournament", 422);
     }
@@ -172,9 +182,10 @@ export class GameResultSecurityService {
       matchId: params.matchId,
       tournamentId: params.tournamentId,
       roundId: params.roundId,
-      winnerId: params.winnerId,
-      loserId: params.loserId,
+      winnerId: resolved.winnerId,
+      loserId: resolved.loserId,
       scores: params.scores,
+      resultReason: resolved.resultReason,
     });
   }
 

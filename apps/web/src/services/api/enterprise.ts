@@ -732,6 +732,25 @@ export const adminTournamentsApi = {
     a.click();
     URL.revokeObjectURL(url);
   },
+  downloadTournamentsExport: async (format: 'csv' | 'json') => {
+    const token = (await import('../../store/authStore')).useAuthStore.getState().session?.access_token;
+    const { getApiUrl } = await import('./client');
+    const baseUrl = getApiUrl().replace(/\/+$/, "");
+
+    const res = await fetch(`${baseUrl}/admin/tournaments/export?format=${encodeURIComponent(format)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`Tournament export failed with status ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tournaments-export-${Date.now()}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 // ---------------------------------------------------------------------------

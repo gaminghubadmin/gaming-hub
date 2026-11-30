@@ -17,6 +17,37 @@ import {
 import { TournamentMatchService } from "../services/tournamentMatchService";
 
 export async function tournamentsRoutes(app: FastifyInstance) {
+  /** User Tournament Career Summary Stats */
+  app.get("/api/tournaments/stats", { preHandler: authenticate }, async (request) => {
+    const user = requireUser(request);
+    const { TournamentHistoryService } = await import("../services/tournamentHistoryService");
+    return TournamentHistoryService.getUserTournamentStats(user.id);
+  });
+
+  /** Global Tournament Leaderboard alias (also served at /api/tournaments/leaderboard/global) */
+  app.get("/api/tournaments/leaderboard", { preHandler: authenticate }, async (request) => {
+    const user = requireUser(request);
+    const q = queryParams(request);
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
+    const scope = (queryString(q.scope) || "overall") as any;
+    const gameId = queryString(q.gameId);
+    const tier = queryString(q.tier);
+    const period = (queryString(q.period) || "all") as any;
+    const search = queryString(q.search);
+
+    const { TournamentLeaderboardService } = await import("../services/tournamentLeaderboardService");
+    return TournamentLeaderboardService.getGlobalTournamentLeaderboard({
+      scope,
+      gameId,
+      tier,
+      period,
+      search,
+      page,
+      pageSize,
+      viewerId: user.id,
+    });
+  });
+
   /** User Tournament History */
   app.get("/api/tournaments/history", { preHandler: authenticate }, async (request) => {
     const user = requireUser(request);
@@ -202,8 +233,7 @@ export async function tournamentsRoutes(app: FastifyInstance) {
     const user = requireUser(request);
     const { id } = routeParams(request);
     const q = queryParams(request);
-    const page = q.page ? parseInt(queryString(q.page), 10) : 1;
-    const pageSize = q.pageSize ? parseInt(queryString(q.pageSize), 10) : 50;
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize) || "50");
     const search = queryString(q.search);
     const status = queryString(q.status);
     const roundNumber = q.round ? parseInt(queryString(q.round), 10) : undefined;
@@ -230,8 +260,7 @@ export async function tournamentsRoutes(app: FastifyInstance) {
   app.get("/api/tournaments/leaderboard/global", { preHandler: authenticate }, async (request) => {
     const user = requireUser(request);
     const q = queryParams(request);
-    const page = q.page ? parseInt(queryString(q.page), 10) : 1;
-    const pageSize = q.pageSize ? parseInt(queryString(q.pageSize), 10) : 20;
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
     const scope = (queryString(q.scope) || "overall") as any;
     const gameId = queryString(q.gameId);
     const tier = queryString(q.tier);
@@ -256,8 +285,7 @@ export async function tournamentsRoutes(app: FastifyInstance) {
     const user = requireUser(request);
     const { gameId } = routeParams(request);
     const q = queryParams(request);
-    const page = q.page ? parseInt(queryString(q.page), 10) : 1;
-    const pageSize = q.pageSize ? parseInt(queryString(q.pageSize), 10) : 20;
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
 
     const { TournamentLeaderboardService } = await import("../services/tournamentLeaderboardService");
     return TournamentLeaderboardService.getGameTournamentRankings(gameId, {

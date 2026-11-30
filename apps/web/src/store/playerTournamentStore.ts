@@ -56,6 +56,16 @@ interface PlayerTournamentState {
 }
 
 let eventCounter = 0;
+let pendingSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSyncFlags = { state: false, dashboard: false, currentMatch: false, wallet: false };
+
+function clearPendingSync(): void {
+  if (pendingSyncTimer) {
+    clearTimeout(pendingSyncTimer);
+    pendingSyncTimer = null;
+  }
+  pendingSyncFlags = { state: false, dashboard: false, currentMatch: false, wallet: false };
+}
 
 export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get) => ({
   socket: null,
@@ -127,7 +137,58 @@ export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get)
     });
 
 
-    const handleTournamentEvent = (type: string, data: Record<string, unknown>) => {
+    const scheduleCoalescedSync = (opts: {
+      state?: boolean;
+      dashboard?: boolean;
+      currentMatch?: boolean;
+      wallet?: boolean;
+    }) => {
+      if (opts.state) pendingSyncFlags.state = true;
+      if (opts.dashboard) pendingSyncFlags.dashboard = true;
+      if (opts.currentMatch) pendingSyncFlags.currentMatch = true;
+      if (opts.wallet) pendingSyncFlags.wallet = true;
+
+      if (pendingSyncTimer) return;
+      pendingSyncTimer = setTimeout(() => {
+        const flags = { ...pendingSyncFlags };
+        clearPendingSync();
+        if (get().socket !== socket) return;
+
+        const tasks: Promise<unknown>[] = [];
+        if (flags.state) {
+          tasks.push(
+            tournamentsApi
+              .state(tournamentId)
+              .then(({ detail, bracket, myStatus }) => {
+                if (get().socket !== socket) return;
+                set({
+                  detail,
+                  bracket,
+                  myStatus,
+                  stateVersion: Math.max(get().stateVersion, detail.stateVersion ?? 0),
+                });
+              })
+              .catch(() => undefined),
+          );
+        }
+        if (flags.dashboard) {
+          tasks.push(get().fetchDashboard(tournamentId));
+        }
+        if (flags.currentMatch) {
+          tasks.push(get().refreshCurrentMatch(tournamentId));
+        }
+        if (flags.wallet) {
+          tasks.push(get().fetchWallet());
+        }
+        void Promise.allSettled(tasks);
+      }, 150);
+    };
+
+    const handleTournamentEvent = (
+      type: string,
+      data: Record<string, unknown>,
+      syncOpts: { state?: boolean; dashboard?: boolean; currentMatch?: boolean; wallet?: boolean } = { dashboard: true },
+    ) => {
       if ((data as { tournamentId?: string }).tournamentId !== tournamentId) return;
       const evtType = data.eventType as string | undefined;
       const msg = data.message as string | undefined;
@@ -138,12 +199,11 @@ export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get)
         timestamp: new Date().toISOString(),
         meta: data,
       });
-      // Refresh dashboard on all tournament events
-      get().fetchDashboard(tournamentId).catch(() => undefined);
+      scheduleCoalescedSync({ dashboard: true, ...syncOpts });
     };
 
     socket.on('tournament:updated', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:updated', data);
+      handleTournamentEvent('tournament:updated', data, { state: true });
       const version = data.stateVersion as number | undefined;
       if (version != null) {
         get().handleStateVersion(version, tournamentId);
@@ -151,6 +211,8 @@ export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get)
     });
 
     socket.on('tournament:player-count-updated', (data: Record<string, unknown>) => {
+      const eventTournamentId = data.tournamentId as string | undefined;
+      if (eventTournamentId && eventTournamentId !== tournamentId) return;
       const count = data.registeredPlayers as number | undefined;
       const max = data.maxPlayers as number | undefined;
       if (count != null) {
@@ -172,67 +234,47 @@ export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get)
     });
 
     socket.on('tournament:player-registered', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:player-registered', data);
-      get().refreshDetail(tournamentId);
+      handleTournamentEvent('tournament:player-registered', data, { state: true, wallet: true });
+    });
+
+    socket.on('tournament:player-unregistered' as any, (data: Record<string, unknown>) => {
+      handleTournamentEvent('tournament:player-unregistered', data, { state: true, wallet: true });
     });
 
     socket.on('tournament:match-assigned', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:match-assigned', data);
-      get().refreshCurrentMatch(tournamentId);
-      get().refreshMyStatus(tournamentId);
-      get().refreshBracket(tournamentId);
+      handleTournamentEvent('tournament:match-assigned', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:match-created', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:match-created', data);
-      get().refreshBracket(tournamentId);
-      get().refreshMyStatus(tournamentId);
-      get().refreshCurrentMatch(tournamentId);
+      handleTournamentEvent('tournament:match-created', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:match-started', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:match-started', data);
-      get().refreshBracket(tournamentId);
-      get().refreshCurrentMatch(tournamentId);
+      handleTournamentEvent('tournament:match-started', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:match-completed', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:match-completed', data);
-      get().refreshBracket(tournamentId);
-      get().refreshMyStatus(tournamentId);
-      get().refreshCurrentMatch(tournamentId);
+      handleTournamentEvent('tournament:match-completed', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:player-advanced', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:player-advanced', data);
-      get().refreshMyStatus(tournamentId);
-      get().refreshBracket(tournamentId);
-      get().refreshCurrentMatch(tournamentId);
+      handleTournamentEvent('tournament:player-advanced', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:player-eliminated', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:player-eliminated', data);
-      get().refreshMyStatus(tournamentId);
-      get().refreshBracket(tournamentId);
+      handleTournamentEvent('tournament:player-eliminated', data, { state: true });
     });
 
     socket.on('tournament:final-started', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:final-started', data);
-      get().refreshBracket(tournamentId);
-      get().refreshCurrentMatch(tournamentId);
+      handleTournamentEvent('tournament:final-started', data, { state: true, currentMatch: true });
     });
 
     socket.on('tournament:completed', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:completed', data);
-      get().refreshDetail(tournamentId);
-      get().refreshMyStatus(tournamentId);
+      handleTournamentEvent('tournament:completed', data, { state: true });
     });
 
     socket.on('tournament:settlement-completed', (data: Record<string, unknown>) => {
-      handleTournamentEvent('tournament:settlement-completed', data);
-      get().refreshDetail(tournamentId);
-      get().refreshMyStatus(tournamentId);
-      get().fetchWallet();
+      handleTournamentEvent('tournament:settlement-completed', data, { state: true, wallet: true });
     });
 
     set({ socket });
@@ -240,6 +282,7 @@ export const usePlayerTournamentStore = create<PlayerTournamentState>((set, get)
   },
 
   unsubscribe: () => {
+    clearPendingSync();
     const { socket } = get();
     if (socket) {
       socket.disconnect();

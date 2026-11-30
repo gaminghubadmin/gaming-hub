@@ -112,9 +112,10 @@ export async function reportTournamentMatchResult(params: {
   matchId: string;
   tournamentId: string;
   roundId: string;
-  winnerId: string;
+  winnerId?: string;
   loserId?: string;
   scores?: Record<string, number>;
+  isDraw?: boolean;
 }): Promise<void> {
   const MAX_RETRIES = 3;
   const RETRY_DELAY_MS = 1_000;

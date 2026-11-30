@@ -91,13 +91,14 @@ export async function internalRoutes(app: FastifyInstance) {
       matchId: string;
       tournamentId: string;
       roundId: string;
-      winnerId: string;
+      winnerId?: string;
       loserId?: string;
       scores?: Record<string, number>;
+      isDraw?: boolean;
     };
 
-    if (!body.matchId || !body.tournamentId || !body.roundId || !body.winnerId) {
-      throw new AppError("VALIDATION_ERROR", "matchId, tournamentId, roundId and winnerId are required", 422);
+    if (!body.matchId || !body.tournamentId || !body.roundId || (!body.winnerId && !body.isDraw)) {
+      throw new AppError("VALIDATION_ERROR", "matchId, tournamentId, roundId and winnerId (or isDraw) are required", 422);
     }
 
     const { GameResultSecurityService } = await import("../services/gameResultSecurityService");
@@ -108,6 +109,7 @@ export async function internalRoutes(app: FastifyInstance) {
       winnerId: body.winnerId,
       loserId: body.loserId,
       scores: body.scores,
+      isDraw: body.isDraw,
       caller: "INTERNAL_SOCKET",
       internalKey: request.headers["x-internal-key"] as string,
     });

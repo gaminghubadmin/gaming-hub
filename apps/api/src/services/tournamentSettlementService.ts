@@ -24,6 +24,56 @@ import { audit } from "./audit";
 import { broadcastAdminAnalytics } from "./socketBridge";
 import { TournamentAnalyticsCache } from "./tournamentAnalyticsCache";
 
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Computes a sustainable prize pool for paid non-guaranteed hourly tournaments
+ * so under-filled brackets never pay out more than 90% of collected entry fees.
+ * Rounds down to a clean multiple of `100 / gcd(percentages, 100)` so integer
+ * percentage splits sum exactly to the effective pool with zero rounding drift.
+ */
+export function computeSustainableHourlyPrizePool(params: {
+  configuredGrossPool: number;
+  entryFee: number;
+  playerCount: number;
+  distribution: PrizeDistributionEntry[];
+}): number {
+  const { configuredGrossPool, entryFee, playerCount, distribution } = params;
+  if (configuredGrossPool <= 0 || entryFee <= 0 || playerCount <= 0) {
+    return configuredGrossPool;
+  }
+  const collectedFees = playerCount * entryFee;
+  const maxSustainableRaw = Math.floor(collectedFees * 0.9);
+  if (maxSustainableRaw >= configuredGrossPool) {
+    return configuredGrossPool;
+  }
+
+  const allPercentageBased =
+    distribution.length > 0 &&
+    distribution.every((d) => (d.amount == null || d.amount <= 0) && typeof d.percentage === "number" && d.percentage > 0);
+  if (!allPercentageBased) {
+    return maxSustainableRaw;
+  }
+
+  let g = 100;
+  for (const d of distribution) {
+    const pct = Math.round(d.percentage ?? 0);
+    if (pct > 0) g = gcdInt(g, pct);
+  }
+  const step = Math.max(1, Math.floor(100 / g));
+  const aligned = Math.floor(maxSustainableRaw / step) * step;
+  return aligned > 0 ? aligned : maxSustainableRaw;
+}
+
 export class TournamentSettlementService {
   /**
    * 1. Validate & Snapshot Prize Configuration at Tournament Start.
@@ -40,11 +90,43 @@ export class TournamentSettlementService {
     });
     if (!tournament) throw new AppError("NOT_FOUND", "Tournament not found", 404);
 
-    const grossPool = tournament.grossPool > 0 ? tournament.grossPool : tournament.prizePool;
+    const configuredGrossPool = tournament.grossPool > 0 ? tournament.grossPool : tournament.prizePool;
     const rawDistribution = (tournament.prizeDistribution as unknown as PrizeDistributionEntry[]) || [];
     const distribution = rawDistribution.length > 0
       ? rawDistribution
       : defaultPrizeDistribution(tournament.format as TournamentFormat);
+
+    // Prevent prize-pool deficit farming on under-filled paid hourly tournaments:
+    // unless `rules.guaranteedPrize === true`, cap the payout pool to <= 90% of actual entry fees.
+    let grossPool = configuredGrossPool;
+    let effectivePrizePool = tournament.prizePool;
+    let collectedEntryFees = tournament.entryFee * (tournament.maxPlayers || 0);
+    const rulesObj = (tournament.rules && typeof tournament.rules === "object"
+      ? tournament.rules
+      : {}) as Record<string, unknown>;
+    let scaledDown = false;
+
+    if (
+      tournament.createdBy === "system:hourly-scheduler" &&
+      tournament.entryFee > 0 &&
+      rulesObj.guaranteedPrize !== true
+    ) {
+      const playerCount = await client.tournamentPlayer.count({ where: { tournamentId } });
+      if (playerCount > 0) {
+        collectedEntryFees = playerCount * tournament.entryFee;
+        const sustainablePool = computeSustainableHourlyPrizePool({
+          configuredGrossPool,
+          entryFee: tournament.entryFee,
+          playerCount,
+          distribution,
+        });
+        if (sustainablePool < grossPool) {
+          grossPool = sustainablePool;
+          effectivePrizePool = sustainablePool;
+          scaledDown = true;
+        }
+      }
+    }
 
     // Validate prize configuration rules
     const validation = validatePrizeConfiguration(grossPool, distribution);
@@ -62,16 +144,19 @@ export class TournamentSettlementService {
     // Validate sum of calculated prizes equals the prize pool (50% + 25% + 15% + 10% = 100% = prizePool)
     const totalPrizeSum = calculatedPrizes.reduce((sum, p) => sum + p.amount, 0);
     if (totalPrizeSum !== grossPool && grossPool > 0) {
-      throw new AppError(
-        "VALIDATION_ERROR",
-        `Prize distribution sum (${totalPrizeSum}) must exactly equal configured prize pool (${grossPool})`,
-        400,
-      );
+      if (scaledDown && calculatedPrizes.length > 0 && grossPool > totalPrizeSum) {
+        calculatedPrizes[0]!.amount += grossPool - totalPrizeSum;
+      } else {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          `Prize distribution sum (${totalPrizeSum}) must exactly equal configured prize pool (${grossPool})`,
+          400,
+        );
+      }
     }
 
     // Explicit Platform/Operating Amount Calculation
-    const maxEntryCollection = tournament.entryFee * (tournament.maxPlayers || 0);
-    const platformShare = Math.max(0, maxEntryCollection - tournament.prizePool);
+    const platformShare = Math.max(0, collectedEntryFees - effectivePrizePool);
 
     const prizesByRank: Record<number, { percentage: number; amount: number }> = {};
     for (const dist of distribution) {
@@ -84,7 +169,7 @@ export class TournamentSettlementService {
 
     const snapshot: TournamentPrizeConfigSnapshot = {
       entryFee: tournament.entryFee,
-      prizePool: tournament.prizePool,
+      prizePool: effectivePrizePool,
       grossPool,
       platformShare,
       prizeDistribution: distribution,
@@ -107,6 +192,7 @@ export class TournamentSettlementService {
     await client.tournament.update({
       where: { id: tournamentId },
       data: {
+        ...(scaledDown ? { prizePool: effectivePrizePool, grossPool } : {}),
         configSnapshot: snapshot as unknown as Prisma.InputJsonValue,
       },
     });

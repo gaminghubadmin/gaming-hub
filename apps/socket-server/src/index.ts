@@ -551,6 +551,25 @@ async function main(): Promise<void> {
           refundPerPlayer: isDraw ? room.config.stake : 0,
           payouts: settlement?.result?.payouts ?? [],
         });
+
+        const settings = (room.config.settings ?? {}) as Record<string, unknown>;
+        const tournamentId = typeof settings.tournamentId === "string" ? settings.tournamentId : undefined;
+        const tournamentRoundId = typeof settings.tournamentRoundId === "string" ? settings.tournamentRoundId : undefined;
+        if (tournamentId && tournamentRoundId) {
+          const singleWinner = !isDraw && matchResult.winnerIds.length === 1 ? matchResult.winnerIds[0] : undefined;
+          const loserId = singleWinner
+            ? matchResult.players.find((p) => p.playerId !== singleWinner)?.playerId
+            : undefined;
+          await reportTournamentMatchResult({
+            matchId: matchResult.matchId,
+            tournamentId,
+            roundId: tournamentRoundId,
+            ...(singleWinner ? { winnerId: singleWinner } : {}),
+            ...(loserId ? { loserId } : {}),
+            scores,
+            isDraw: !singleWinner,
+          });
+        }
       } catch (err) {
         logger.error({ err, matchId: matchResult.matchId }, "Failed to settle match via internal API");
       }
@@ -585,9 +604,21 @@ async function main(): Promise<void> {
       const scores = Object.fromEntries(result.players.filter(p => p.score != null).map(p => [p.playerId, p.score!]));
       const settled = await settleMatch(event.matchId, { winnerIds: result.winnerIds, scores,
         resultType: result.draw ? "DRAW" : "WIN", rated: payload.rated, reason: result.endReason ?? "NORMAL" });
-      if (payload.tournamentId && payload.tournamentRoundId && result.winnerIds.length === 1) {
-        await reportTournamentMatchResult({ matchId: event.matchId, tournamentId: payload.tournamentId,
-          roundId: payload.tournamentRoundId, winnerId: result.winnerIds[0]!, loserId: result.players.find(p => !result.winnerIds.includes(p.playerId))?.playerId });
+      if (payload.tournamentId && payload.tournamentRoundId) {
+        const isDraw = Boolean(result.draw || result.winnerIds.length !== 1);
+        const winnerId = !isDraw ? result.winnerIds[0] : undefined;
+        const loserId = winnerId
+          ? result.players.find(p => p.playerId !== winnerId)?.playerId
+          : undefined;
+        await reportTournamentMatchResult({
+          matchId: event.matchId,
+          tournamentId: payload.tournamentId,
+          roundId: payload.tournamentRoundId,
+          ...(winnerId ? { winnerId } : {}),
+          ...(loserId ? { loserId } : {}),
+          scores,
+          isDraw,
+        });
       }
       io.to(`room:${event.roomId}`).emit("game:settlement-completed" as any, {
         matchId: event.matchId, resultType: result.draw ? "DRAW" : "WIN", payouts: settled.result.payouts,

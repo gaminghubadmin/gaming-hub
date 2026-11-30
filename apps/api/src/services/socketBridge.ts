@@ -77,3 +77,33 @@ export async function broadcastAdminAnalytics(
     // Fire-and-forget bridge; failures are intentionally swallowed.
   }
 }
+
+/**
+ * Fire-and-forget push to all sockets subscribed to a specific tournament room
+ * (`tournament:<tournamentId>`).
+ */
+export async function broadcastTournamentRoom(
+  tournamentId: string,
+  event: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const room = `tournament:${tournamentId}`;
+  if (process.env.NODE_ENV === "test") {
+    socketBridge.calls.push({ userId: room, event, payload });
+    return;
+  }
+
+  try {
+    await fetch(`${SOCKET_SERVER_URL}/internal/broadcast`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-internal-key": env.INTERNAL_API_KEY,
+      },
+      body: JSON.stringify({ room, event, payload }),
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch {
+    // Fire-and-forget bridge; failures are intentionally swallowed.
+  }
+}

@@ -375,10 +375,101 @@ export interface ProcessMatchResultParams {
   winnerId: string;
   loserId?: string;
   scores?: Record<string, number>;
+  resultReason?: string;
+}
+
+/**
+ * Deterministic single-elimination draw tiebreaker so drawn tournament matches
+ * never stall the bracket:
+ *  1. Higher authoritative score wins.
+ *  2. Higher seed (lower numeric seed value) wins.
+ *  3. Earlier tournament registration timestamp wins.
+ *  4. Final fallback: playerAId advances.
+ */
+export function pickTournamentDrawWinner(params: {
+  playerAId: string;
+  playerBId: string;
+  scores?: Record<string, number>;
+  seedA?: number | null;
+  seedB?: number | null;
+  registeredAtA?: Date | null;
+  registeredAtB?: Date | null;
+}): { winnerId: string; loserId: string; resultReason: "DRAW_TIEBREAK" } {
+  const { playerAId, playerBId, scores, seedA, seedB, registeredAtA, registeredAtB } = params;
+  const rawScoreA = scores?.[playerAId];
+  const rawScoreB = scores?.[playerBId];
+  if (typeof rawScoreA === "number" && Number.isFinite(rawScoreA) && typeof rawScoreB === "number" && Number.isFinite(rawScoreB)) {
+    if (rawScoreA > rawScoreB) return { winnerId: playerAId, loserId: playerBId, resultReason: "DRAW_TIEBREAK" };
+    if (rawScoreB > rawScoreA) return { winnerId: playerBId, loserId: playerAId, resultReason: "DRAW_TIEBREAK" };
+  }
+
+  const effSeedA = typeof seedA === "number" && Number.isFinite(seedA) ? seedA : Number.MAX_SAFE_INTEGER;
+  const effSeedB = typeof seedB === "number" && Number.isFinite(seedB) ? seedB : Number.MAX_SAFE_INTEGER;
+  if (effSeedA !== effSeedB) {
+    return effSeedA < effSeedB
+      ? { winnerId: playerAId, loserId: playerBId, resultReason: "DRAW_TIEBREAK" }
+      : { winnerId: playerBId, loserId: playerAId, resultReason: "DRAW_TIEBREAK" };
+  }
+
+  const regA = registeredAtA ? registeredAtA.getTime() : Number.MAX_SAFE_INTEGER;
+  const regB = registeredAtB ? registeredAtB.getTime() : Number.MAX_SAFE_INTEGER;
+  if (regA !== regB) {
+    return regA < regB
+      ? { winnerId: playerAId, loserId: playerBId, resultReason: "DRAW_TIEBREAK" }
+      : { winnerId: playerBId, loserId: playerAId, resultReason: "DRAW_TIEBREAK" };
+  }
+
+  return { winnerId: playerAId, loserId: playerBId, resultReason: "DRAW_TIEBREAK" };
+}
+
+/**
+ * Resolves a tournament slot winner when a match finishes with an explicit winner
+ * or ends in a draw/tie (deterministic tiebreaker using scores, seeds, and registration order).
+ */
+export async function resolveTournamentMatchWinnerFromSlot(params: {
+  tournamentId: string;
+  roundId: string;
+  winnerId?: string;
+  loserId?: string;
+  scores?: Record<string, number>;
+  isDraw?: boolean;
+}): Promise<{ winnerId: string; loserId?: string; resultReason: string }> {
+  if (params.winnerId && !params.isDraw) {
+    return {
+      winnerId: params.winnerId,
+      loserId: params.loserId,
+      resultReason: "NORMAL",
+    };
+  }
+
+  const slot = await prisma.tournamentRound.findUnique({
+    where: { id: params.roundId },
+    select: { tournamentId: true, playerAId: true, playerBId: true },
+  });
+  if (!slot || slot.tournamentId !== params.tournamentId || !slot.playerAId || !slot.playerBId) {
+    throw new AppError("INVALID_ACTION", "Cannot resolve draw winner: slot does not have two assigned players", 400);
+  }
+
+  const players = await prisma.tournamentPlayer.findMany({
+    where: { tournamentId: params.tournamentId, userId: { in: [slot.playerAId, slot.playerBId] } },
+    select: { userId: true, seed: true, registeredAt: true },
+  });
+  const playerA = players.find((p) => p.userId === slot.playerAId);
+  const playerB = players.find((p) => p.userId === slot.playerBId);
+
+  return pickTournamentDrawWinner({
+    playerAId: slot.playerAId,
+    playerBId: slot.playerBId,
+    scores: params.scores,
+    seedA: playerA?.seed ?? null,
+    seedB: playerB?.seed ?? null,
+    registeredAtA: playerA?.registeredAt ?? null,
+    registeredAtB: playerB?.registeredAt ?? null,
+  });
 }
 
 export async function processMatchResult(params: ProcessMatchResultParams): Promise<void> {
-  const { matchId, tournamentId, roundId, winnerId, scores } = params;
+  const { matchId, tournamentId, roundId, winnerId, scores, resultReason } = params;
 
   // Idempotency check
   const existing = await prisma.tournamentResultIdempotency.findUnique({
@@ -402,6 +493,7 @@ export async function processMatchResult(params: ProcessMatchResultParams): Prom
     winnerId,
     loserId: loserId ?? undefined,
     scores,
+    resultReason,
   });
 
   const winnerScore = scores?.[winnerId] ?? 0;

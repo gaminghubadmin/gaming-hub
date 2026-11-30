@@ -9,7 +9,7 @@ import { IdempotencyService } from "./idempotencyService";
 import { getCategorySettings } from "./settings";
 import { audit } from "./audit";
 import { AchievementService } from "./achievementService";
-import { notifyUserSocket, broadcastAdminAnalytics } from "./socketBridge";
+import { notifyUserSocket, broadcastAdminAnalytics, broadcastTournamentRoom } from "./socketBridge";
 import { TournamentNotificationService } from "./tournamentNotificationService";
 import { isFeatureEnabled } from "./featureFlags";
 import { TournamentAnalyticsCache } from "./tournamentAnalyticsCache";
@@ -56,7 +56,17 @@ export async function listTournaments(
   gameId?: string,
   tier?: string,
 ) {
-  const tierEntryFee = tier ? TIER_ENTRY_FEE[tier.toLowerCase()] : undefined;
+  let tierEntryFee: number | undefined;
+  if (tier) {
+    const normalizedTier = tier.toLowerCase();
+    const dbTier = await prisma.tournamentTier
+      .findUnique({
+        where: { code: normalizedTier },
+        select: { entryFee: true },
+      })
+      .catch(() => null);
+    tierEntryFee = dbTier?.entryFee ?? TIER_ENTRY_FEE[normalizedTier];
+  }
 
   const where: Record<string, unknown> = {
     ...(status
@@ -286,6 +296,11 @@ async function registerForTournamentAdmitted(userId: string, tournamentId: strin
         },
       });
 
+      // Clear any prior refund idempotency record so a re-registered player can cancel again cleanly
+      await tx.idempotencyRecord.deleteMany({
+        where: { key: IdempotencyService.tournamentRefundKey(tournamentId, userId) },
+      });
+
       const newCount = currentCount + 1;
       // If capacity is reached, automatically close registration
       if (newCount >= lockedTournament.maxPlayers) {
@@ -347,7 +362,7 @@ async function registerForTournamentAdmitted(userId: string, tournamentId: strin
       // Emit registration-updated and real-time count to all tournament subscribers
       await Promise.all([
         notifyUserSocket(userId, "tournament:player-registered", { tournamentId, seed: null }),
-        notifyUserSocket(userId, "tournament:player-count-updated", {
+        broadcastTournamentRoom(tournamentId, "tournament:player-count-updated", {
           tournamentId,
           registeredPlayers: updatedCount,
           maxPlayers: res.tournament.maxPlayers,
@@ -394,6 +409,11 @@ export async function cancelRegistration(userId: string, tournamentId: string) {
     handler: async (tx) => {
       await tx.tournamentPlayer.delete({ where: { id: entry.id } });
 
+      // Clear prior registration idempotency record so the player can re-register if they change their mind
+      await tx.idempotencyRecord.deleteMany({
+        where: { key: IdempotencyService.tournamentEntryKey(tournamentId, userId) },
+      });
+
       if (tournament.entryFee > 0) {
         const tournamentSettings = await getCategorySettings("tournament");
         if (tournamentSettings.refundOnCancel) {
@@ -404,6 +424,7 @@ export async function cancelRegistration(userId: string, tournamentId: string) {
               referenceType: "TOURNAMENT_ENTRY",
               type: "DEBIT",
             },
+            orderBy: { createdAt: "desc" },
           });
           const originalTransactionId = debitTx?.id ?? `tournament-entry-${tournament.id}-${userId}`;
           await WalletTransactionService.createTournamentRefund(tx, {
@@ -453,7 +474,7 @@ export async function cancelRegistration(userId: string, tournamentId: string) {
     const updatedCount = await prisma.tournamentPlayer.count({ where: { tournamentId } });
     await Promise.all([
       notifyUserSocket(userId, "tournament:player-unregistered", { tournamentId }),
-      notifyUserSocket(userId, "tournament:player-count-updated", {
+      broadcastTournamentRoom(tournamentId, "tournament:player-count-updated", {
         tournamentId,
         registeredPlayers: updatedCount,
         maxPlayers: tournament.maxPlayers,

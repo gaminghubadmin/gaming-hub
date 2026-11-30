@@ -68,7 +68,7 @@ export async function verifyAndSnapshotTournamentMatchResult(
   const loserId = params.loserId ?? (winnerId === playerAId ? playerBId : playerAId);
 
   // 5. Verify valid result reason
-  const validReasons = ["NORMAL", "TIME_LIMIT", "TIMEOUT", "FORFEIT", "ABANDONED", "ADMIN_OVERRIDE"];
+  const validReasons = ["NORMAL", "TIME_LIMIT", "TIMEOUT", "FORFEIT", "ABANDONED", "ADMIN_OVERRIDE", "DRAW_TIEBREAK"];
   if (resultReason && !validReasons.includes(resultReason.toUpperCase())) {
     throw new AppError("INVALID_ACTION", `Invalid match result reason: ${resultReason}`, 400);
   }

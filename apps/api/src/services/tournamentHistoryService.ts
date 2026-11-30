@@ -4,6 +4,61 @@ import type { TournamentStatus } from "@gaming-hub/shared";
 
 export class TournamentHistoryService {
   /**
+   * 0. Aggregated Tournament Career Summary for the authenticated user.
+   */
+  static async getUserTournamentStats(userId: string) {
+    const [entries, prizeAgg] = await Promise.all([
+      prisma.tournamentPlayer.findMany({
+        where: { userId },
+        select: {
+          finalRank: true,
+          tournament: {
+            select: {
+              entryFee: true,
+              status: true,
+            },
+          },
+        },
+      }),
+      prisma.tournamentPrize.aggregate({
+        where: { userId, status: { in: ["PAID", "COMPLETED"] } },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    let tournamentsPlayed = 0;
+    let tournamentsWon = 0;
+    let finalsReached = 0;
+    let topThreeFinishes = 0;
+    let totalEntryFees = 0;
+    let bestRank: number | null = null;
+
+    for (const entry of entries) {
+      if (entry.tournament.status === "CANCELLED") continue;
+      tournamentsPlayed++;
+      totalEntryFees += entry.tournament.entryFee;
+      if (typeof entry.finalRank === "number" && entry.finalRank > 0) {
+        if (entry.finalRank === 1) tournamentsWon++;
+        if (entry.finalRank <= 2) finalsReached++;
+        if (entry.finalRank <= 3) topThreeFinishes++;
+        if (bestRank === null || entry.finalRank < bestRank) {
+          bestRank = entry.finalRank;
+        }
+      }
+    }
+
+    return {
+      tournamentsPlayed,
+      tournamentsWon,
+      finalsReached,
+      topThreeFinishes,
+      totalEntryFees,
+      totalPrizesWon: prizeAgg._sum?.amount ?? 0,
+      bestRank,
+    };
+  }
+
+  /**
    * 1. List Complete User Tournament History:
    * Returns participated tournaments, final ranks, prizes, refunds, and bracket links.
    */

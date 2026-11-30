@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Trophy,
@@ -173,14 +173,31 @@ interface RegistrationSuccessData {
   gameName: string;
 }
 
+const ALLOWED_DETAIL_TABS = new Set(['my-match', 'bracket', 'standings', 'events', 'progress', 'history']);
+
+function resolveDetailTab(raw: string | null): string {
+  if (!raw) return 'my-match';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'leaderboard') return 'standings';
+  return ALLOWED_DETAIL_TABS.has(normalized) ? normalized : 'my-match';
+}
+
 export function TournamentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const store = usePlayerTournamentStore();
   const { detail, bracket, myStatus, currentMatch, dashboardData, walletBalance, isLoading, error, events, connected } =
     store;
 
-  const [activeTab, setActiveTab] = useState('my-match');
+  const [activeTab, setActiveTab] = useState(() => resolveDetailTab(searchParams.get('tab')));
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam) {
+      setActiveTab(resolveDetailTab(tabParam));
+    }
+  }, [searchParams]);
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -216,9 +233,12 @@ export function TournamentDetailPage() {
     store.fetchAll(id);
     store.subscribe(id);
     tournamentsApi.settlement(id).then(setMySettlement).catch(() => undefined);
-    fetchLeaderboard();
     return () => store.reset();
-  }, [id, fetchLeaderboard]);
+  }, [id]);
+
+  useEffect(() => {
+    void fetchLeaderboard();
+  }, [fetchLeaderboard]);
 
   const handleJoin = useCallback(async () => {
     if (!id || isJoining) return;

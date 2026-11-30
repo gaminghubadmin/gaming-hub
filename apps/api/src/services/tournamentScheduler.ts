@@ -6,6 +6,7 @@ import {
   transitionTournamentStatus,
   startTournament,
   processMatchResult,
+  resolveTournamentMatchWinnerFromSlot,
   settleTournament,
   cancelTournamentWithRefunds,
 } from "./tournamentEngine";
@@ -287,7 +288,11 @@ async function recoverMatchResults(): Promise<number> {
 
     const match = await prisma.match.findUnique({
       where: { id: slot.matchId },
-      select: { status: true, winnerIds: true },
+      select: {
+        status: true,
+        winnerIds: true,
+        players: { select: { userId: true, score: true } },
+      },
     });
 
     if (!match) {
@@ -299,21 +304,49 @@ async function recoverMatchResults(): Promise<number> {
       continue; // Not ready for processing yet
     }
 
-    // Match is completed but round still in progress — process result
+    // Match is completed but round still in progress — process result (including draw tiebreak)
     const winnerIds = match.winnerIds as unknown as string[];
-    const winnerId = Array.isArray(winnerIds) ? winnerIds[0] : null;
-    if (!winnerId) continue;
+    const explicitWinnerId = Array.isArray(winnerIds) && winnerIds.length === 1 ? winnerIds[0] : undefined;
+    const scores: Record<string, number> = {};
+    for (const p of match.players) {
+      if (typeof p.score === "number" && Number.isFinite(p.score)) {
+        scores[p.userId] = p.score;
+      }
+    }
+
+    let resolvedWinnerId = explicitWinnerId;
+    let resolvedLoserId: string | undefined;
+    let resultReason: string | undefined;
+    if (!resolvedWinnerId) {
+      try {
+        const tiebreak = await resolveTournamentMatchWinnerFromSlot({
+          tournamentId: slot.tournamentId,
+          roundId: slot.id,
+          scores: Object.keys(scores).length > 0 ? scores : undefined,
+          isDraw: true,
+        });
+        resolvedWinnerId = tiebreak.winnerId;
+        resolvedLoserId = tiebreak.loserId;
+        resultReason = tiebreak.resultReason;
+      } catch (error) {
+        console.error(`[SCHEDULER] Failed to resolve draw tiebreak for slot ${slot.id}:`, error);
+        continue;
+      }
+    }
 
     try {
       await processMatchResult({
         matchId: slot.matchId,
         tournamentId: slot.tournamentId,
         roundId: slot.id,
-        winnerId,
+        winnerId: resolvedWinnerId,
+        loserId: resolvedLoserId,
+        scores: Object.keys(scores).length > 0 ? scores : undefined,
+        resultReason,
       });
       recovered++;
       auditEvent("TOURNAMENT_RESULT_RECOVERED", {
-        reason: "match_completed_round_pending",
+        reason: explicitWinnerId ? "match_completed_round_pending" : "match_draw_tiebreak_recovered",
         matchStatus: match.status,
       }, slot.tournamentId, slot.id, slot.matchId);
     } catch (error) {
@@ -632,6 +665,51 @@ async function sendTournamentStartingReminders(): Promise<number> {
   return sent;
 }
 
+const STALE_CANCELLED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // run at most once per hour
+const PRUNE_BATCH_SIZE = 500;
+let lastCancelledPruneAt = 0;
+
+/**
+ * Deletes empty auto-cancelled hourly tournaments older than 7 days so the
+ * Tournament table does not grow unboundedly (~1,200 empty rows/day).
+ */
+export async function pruneStaleCancelledTournaments(force = false): Promise<number> {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastCancelledPruneAt < PRUNE_INTERVAL_MS) {
+    return 0;
+  }
+  lastCancelledPruneAt = nowMs;
+
+  const cutoff = new Date(nowMs - STALE_CANCELLED_RETENTION_MS);
+  const candidates = await prisma.tournament.findMany({
+    where: {
+      status: "CANCELLED",
+      createdBy: "system:hourly-scheduler",
+      startTime: { lt: cutoff },
+      players: { none: {} },
+      rounds: { none: {} },
+      prizes: { none: {} },
+      disputes: { none: {} },
+      snapshots: { none: {} },
+      integrityAlerts: { none: {} },
+    },
+    select: { id: true },
+    take: PRUNE_BATCH_SIZE,
+    orderBy: { startTime: "asc" },
+  });
+
+  if (candidates.length === 0) return 0;
+  const ids = candidates.map((c) => c.id);
+
+  await prisma.$transaction([
+    prisma.tournamentTierScheduleLog.deleteMany({ where: { tournamentId: { in: ids } } }),
+    prisma.tournament.deleteMany({ where: { id: { in: ids } } }),
+  ]);
+
+  return ids.length;
+}
+
 // ---------------------------------------------------------------------------
 // MAIN SCHEDULER RUN
 // ---------------------------------------------------------------------------
@@ -649,6 +727,7 @@ export interface SchedulerRunResult {
   settlementsRetried: number;
   registrationRemindersSent: number;
   startingRemindersSent: number;
+  staleCancelledPruned?: number;
   errors: string[];
 }
 
@@ -769,6 +848,13 @@ export async function runTournamentScheduler(): Promise<SchedulerRunResult> {
       result.startingRemindersSent = await sendTournamentStartingReminders();
     } catch (error) {
       result.errors.push(`sendTournamentStartingReminders: ${error}`);
+    }
+
+    // 11. Periodically prune old empty auto-cancelled hourly tournaments
+    try {
+      result.staleCancelledPruned = await pruneStaleCancelledTournaments();
+    } catch (error) {
+      result.errors.push(`pruneStaleCancelledTournaments: ${error}`);
     }
     return result;
   });
