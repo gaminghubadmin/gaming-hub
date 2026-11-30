@@ -247,7 +247,7 @@ export function MultiplayerMatchControls() {
             const isWinner = winner?.winnerIds?.includes(userId ?? "");
             const isDraw = winner && winner.winnerIds.length === 0;
             const stake = room.stake;
-            const playerCount = room.players.length;
+            const playerCount = Math.max(1, room.players.filter((p) => !p.isSpectator).length);
             const totalPot = stake * playerCount;
             const prizePool = Math.round(totalPot * 0.9);
             const winnerPayout = winner && winner.winnerIds.length > 0 ? Math.round(prizePool / winner.winnerIds.length) : 0;

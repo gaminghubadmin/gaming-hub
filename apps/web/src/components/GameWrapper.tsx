@@ -50,20 +50,30 @@ export const GameWrapper: React.FC<GameWrapperProps> = ({
     </div>
   ) : null;
   const startRef = useRef<number>(Date.now());
+  const timerStopped = isGameOver || room?.status === 'ended';
+  const activePlayers = room ? room.players.filter((p) => !p.isSpectator) : [];
+  const prizePlayerCount = activePlayers.length > 0 ? activePlayers.length : (room?.maxPlayers ?? 2);
+  const prizePool = Math.round(stake * prizePlayerCount * 0.9);
 
   // Visible exit controls request confirmation from the game route.
   const handleExitRequest = () => onBack();
 
   useEffect(() => {
-    if (!room) return;
+    if (!room) {
+      setElapsed(0);
+      return;
+    }
     startRef.current = room.createdAt
       ? new Date(room.createdAt).getTime()
       : Date.now();
-    const iv = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startRef.current) / 1000));
-    }, 1000);
+    const syncElapsed = () => {
+      setElapsed(Math.max(0, Math.floor((Date.now() - startRef.current) / 1000)));
+    };
+    syncElapsed();
+    if (timerStopped) return;
+    const iv = setInterval(syncElapsed, 1000);
     return () => clearInterval(iv);
-  }, [room?.id]);
+  }, [room?.id, room?.matchId, timerStopped]);
 
   const copyCode = async () => {
     if (!room) return;
@@ -170,7 +180,7 @@ export const GameWrapper: React.FC<GameWrapperProps> = ({
               {/* Players */}
               <div className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 shrink-0">
                 <Users className="w-3 h-3 text-sky-400 shrink-0" />
-                <span className="text-[10px] font-black text-sky-300">{room.players.length}/{room.maxPlayers}</span>
+                <span className="text-[10px] font-black text-sky-300">{activePlayers.length}/{room.maxPlayers}</span>
               </div>
               {/* Stake */}
               <div className="flex items-center gap-1 px-1.5 sm:px-2.5 py-1 rounded-lg bg-amber-900/30 border border-amber-700/30 shrink-0">
@@ -246,12 +256,18 @@ export const GameWrapper: React.FC<GameWrapperProps> = ({
             </>
           )}
 
-          <div className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold">
-            <span className="text-slate-500 dark:text-slate-400">Prize:</span>
-            <span className="text-amber-500 dark:text-amber-400 flex items-center gap-1 font-extrabold">
-              <Coins className="w-3.5 h-3.5 text-amber-400" /> {stake * 1.8}
-            </span>
-          </div>
+          {mode === 'multiplayer' && stake > 0 ? (
+            <div className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold">
+              <span className="text-slate-500 dark:text-slate-400">Prize:</span>
+              <span className="text-amber-500 dark:text-amber-400 flex items-center gap-1 font-extrabold">
+                <Coins className="w-3.5 h-3.5 text-amber-400" /> {prizePool}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+              <span>Free Practice</span>
+            </div>
+          )}
 
         </div>
       </div>

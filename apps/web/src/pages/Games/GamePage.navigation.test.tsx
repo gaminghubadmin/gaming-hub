@@ -5,7 +5,8 @@ import { GAME_IDS } from '@gaming-hub/shared';
 // Exercise the production route's callbacks and effect cleanup without loading
 // Phaser/WebGL. Hook state persists across renders, including StrictMode replay.
 const context = vi.hoisted(() => ({
-  gameId: 'chess', mode: 'multiplayer', search: '', room: null as any,
+  gameId: 'chess', mode: 'multiplayer' as 'ai' | 'multiplayer', locationState: undefined as { mode?: 'ai' | 'multiplayer'; stake?: number } | null | undefined,
+  search: '', room: null as any,
   navigate: vi.fn(), leaveRoom: vi.fn(),
   blocker: null as any, shouldBlock: null as any, nativeHandler: null as any, unregister: vi.fn(),
   effects: [] as Array<() => void | (() => void)>,
@@ -28,7 +29,7 @@ vi.mock('react', async original => {
 });
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ slug: context.gameId }),
-  useLocation: () => ({ search: context.search, state: { mode: context.mode, stake: 0 } }),
+  useLocation: () => ({ search: context.search, state: context.locationState !== undefined ? context.locationState : { mode: context.mode, stake: 0 } }),
   useNavigate: () => context.navigate, Navigate: () => null,
   useBlocker: (predicate: any) => { context.shouldBlock = predicate; return context.blocker; },
 }));
@@ -53,7 +54,7 @@ const flushCleanup = () => new Promise<void>(resolve => queueMicrotask(resolve))
 
 beforeEach(() => {
   vi.clearAllMocks();
-  context.gameId = 'chess'; context.mode = 'multiplayer'; context.search = '';
+  context.gameId = 'chess'; context.mode = 'multiplayer'; context.locationState = undefined; context.search = '';
   context.states = []; context.refs = []; context.effects = [];
   context.blocker = { state: 'unblocked', proceed: vi.fn(), reset: vi.fn(() => { context.blocker.state = 'unblocked'; }) };
   context.shouldBlock = context.nativeHandler = null;
@@ -185,4 +186,20 @@ it('ai Back does not block navigation before confirmation', () => {
   expect(dialog(render()).isOpen).toBe(false);
   expect(context.shouldBlock).toBeNull();
   expect(context.nativeHandler).toBeNull();
+});
+
+it('recovers multiplayer mode and room stake when location.state is lost on reload', () => {
+  context.locationState = null;
+  context.room = { id: 'room-1', gameId: 'chess', status: 'playing', stake: 250 };
+  const props = game(render());
+  expect(props.mode).toBe('multiplayer');
+  expect(props.stake).toBe(250);
+});
+
+it('falls back to free AI practice when location.state is null and no active room matches', () => {
+  context.locationState = null;
+  context.room = null;
+  const props = game(render());
+  expect(props.mode).toBe('ai');
+  expect(props.stake).toBe(0);
 });

@@ -10,7 +10,7 @@ import type { SnakeVsWormsState, SnakeWormDirection } from '@gaming-hub/game-eng
 import { SNAKE_WORMS_VISUAL_CONFIG } from './constants/snakeVsWormsVisualConfig';
 import { SnakeVsWorms3DRenderer, type Point2D } from './utils/snakeVsWorms3DRenderer';
 import { SnakeVsWormsOverlays } from './components/SnakeVsWormsOverlays';
-import { Trophy, Flame, Swords, Zap } from 'lucide-react';
+import { Trophy, Flame, Swords, Zap, MessageSquare, Users, X } from 'lucide-react';
 
 interface SnakeVsWormsProps {
   mode: 'ai' | 'multiplayer';
@@ -82,6 +82,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
   const roomId = room?.id;
   const [renderedMatchId, setRenderedMatchId] = useState<string | null>(null);
   const renderedMatchRef = useRef<string | null>(null);
+  const [showMobilePanel, setShowMobilePanel] = useState(false);
 
   const inputRef = useRef({
     mouseX: CANVAS_WIDTH / 2 + 100,
@@ -842,6 +843,57 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
           <div className="hidden xl:flex flex-col flex-shrink-0 h-full max-h-[calc(100dvh-4.25rem)] justify-center py-1">
             <div className="overflow-y-auto max-h-full pr-1.5 custom-scrollbar">
               <MultiplayerMatchPanel compact />
+            </div>
+          </div>
+        )}
+
+        {/* Mobile / Tablet Multiplayer Floating Toggle Button (< xl) */}
+        {mode === 'multiplayer' && room && (
+          <button
+            type="button"
+            onClick={() => setShowMobilePanel(true)}
+            className="xl:hidden fixed bottom-5 left-4 z-[70] flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-900/95 text-white font-bold text-xs border border-indigo-500/50 shadow-2xl backdrop-blur-md hover:bg-indigo-950 transition-all cursor-pointer group active:scale-95"
+            aria-label="Open Match Details & Chat"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <Swords size={14} className="text-amber-400" />
+            <span>Match Details</span>
+            <MessageSquare size={13} className="text-indigo-300 ml-0.5" />
+          </button>
+        )}
+
+        {/* Mobile / Tablet Multiplayer Modal (< xl) */}
+        {mode === 'multiplayer' && room && showMobilePanel && (
+          <div className="xl:hidden fixed inset-0 z-[120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+            <div
+              className="fixed inset-0"
+              onClick={() => setShowMobilePanel(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 bg-slate-900/98 border border-slate-700/80 rounded-3xl p-4 max-h-[88vh] w-full max-w-sm overflow-y-auto flex flex-col gap-3 shadow-[0_20px_50px_rgba(0,0,0,0.8)] animate-in fade-in zoom-in-95 duration-200">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
+                    <Users size={15} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-white leading-tight">Multiplayer Match Panel</h3>
+                    <p className="text-[10px] text-slate-400">Room: <span className="font-mono font-bold text-indigo-300">{room.code}</span></p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMobilePanel(false)}
+                  className="p-1.5 rounded-full bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  aria-label="Close panel"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="py-1 flex justify-center">
+                <MultiplayerMatchPanel compact={false} showControls={true} showChat={true} />
+              </div>
             </div>
           </div>
         )}

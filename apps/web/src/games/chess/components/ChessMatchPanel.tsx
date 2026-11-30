@@ -20,10 +20,15 @@ import {
   Flag,
   Handshake,
   RefreshCcw,
+  MessageSquare,
+  Timer,
+  AlertTriangle,
 } from "lucide-react";
 import type { ChessRemoteState } from "../phaser/managers/ChessMultiplayerDriver";
 import { useMultiplayerStore } from "../../../store/multiplayerStore";
 import { useAuthStore } from "../../../store/authStore";
+import { InGameNotificationBanner } from "../../shared/components/InGameNotificationBanner";
+import { MultiplayerMatchChat } from "../../shared/components/MultiplayerMatchChat";
 import {
   liveRemainingMs,
   formatClock,
@@ -287,6 +292,99 @@ function PlayerCard({
   );
 }
 
+// ─── Online Status Banners (notifications, match timer, disconnect grace) ───
+
+function ChessOnlineStatusBanners({ compact = false }: { compact?: boolean }) {
+  const room = useMultiplayerStore((s) => s.room);
+  const disconnectGrace = useMultiplayerStore((s) => s.disconnectGrace);
+  const matchDeadline = useMultiplayerStore((s) => s.matchDeadline);
+  const matchTimerWarning = useMultiplayerStore((s) => s.matchTimerWarning);
+  const matchTimeExpired = useMultiplayerStore((s) => s.matchTimeExpired);
+
+  const [reconnectRemaining, setReconnectRemaining] = useState<number | null>(null);
+  const [matchRemainingSec, setMatchRemainingSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!disconnectGrace) {
+      setReconnectRemaining(null);
+      return;
+    }
+    const update = () => {
+      setReconnectRemaining(Math.max(0, Math.ceil((disconnectGrace.reconnectExpiresAt - Date.now()) / 1000)));
+    };
+    update();
+    const interval = setInterval(update, 1000);
+    return () => clearInterval(interval);
+  }, [disconnectGrace]);
+
+  useEffect(() => {
+    if (!matchDeadline || room?.status !== "playing") {
+      setMatchRemainingSec(null);
+      return;
+    }
+    const tick = () => {
+      setMatchRemainingSec(Math.max(0, Math.ceil((matchDeadline - Date.now()) / 1000)));
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [matchDeadline, room?.status]);
+
+  if (!room) return null;
+
+  const showMatchTimer =
+    room.status === "playing" &&
+    matchRemainingSec !== null &&
+    (!compact || matchTimeExpired || matchRemainingSec <= 180 || !!matchTimerWarning);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <InGameNotificationBanner />
+
+      {showMatchTimer && matchRemainingSec !== null && (
+        <div
+          className={`px-2.5 py-1.5 rounded-xl border flex items-center justify-between text-[10px] ${
+            matchTimeExpired
+              ? "bg-rose-950/90 border-rose-500 text-rose-300 animate-pulse"
+              : matchRemainingSec <= 60
+                ? "bg-rose-950/70 border-rose-500/60 text-rose-300 animate-pulse"
+                : matchRemainingSec <= 180
+                  ? "bg-amber-950/60 border-amber-500/50 text-amber-300"
+                  : "bg-slate-900/80 border-slate-800 text-slate-300"
+          }`}
+        >
+          <div className="flex items-center gap-1.5">
+            <Timer className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-black uppercase tracking-wider">
+              {matchTimeExpired ? "Time Up" : "Match Limit"}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {matchTimerWarning && !matchTimeExpired && (
+              <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+            )}
+            <span className="font-mono font-black">
+              {matchTimeExpired
+                ? "Finalizing…"
+                : `${String(Math.floor(matchRemainingSec / 60)).padStart(2, "0")}:${String(matchRemainingSec % 60).padStart(2, "0")}`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {disconnectGrace && reconnectRemaining !== null && (
+        <div className="px-2.5 py-2 rounded-xl bg-rose-950/90 border border-rose-500 text-center animate-pulse flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-rose-300 text-[10px] font-black uppercase tracking-wider">
+            <WifiOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span>Opponent Disconnected</span>
+          </div>
+          <span className="font-mono font-black text-amber-400 text-xs">{reconnectRemaining}s</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Desktop Sidebar (>= lg) ────────────────────────────────────────────────
 
 export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
@@ -320,10 +418,12 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
     handleDeclineDraw,
   } = useChessPanelState(game, online);
 
+  const chatCount = useMultiplayerStore((st) => st.messages.length);
+  const [activeTab, setActiveTab] = useState<"moves" | "chat">("moves");
   const moveHistoryRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (moveHistoryRef.current) {
+    if (activeTab === "moves" && moveHistoryRef.current) {
       moveHistoryRef.current.scrollTop = moveHistoryRef.current.scrollHeight;
     }
   });
@@ -376,6 +476,9 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
         </div>
       </div>
 
+      {/* ── ONLINE STATUS BANNERS ── */}
+      {isOnline && <ChessOnlineStatusBanners />}
+
       {/* ── SEPARATOR ── */}
       <div className="h-px bg-slate-800/80" />
 
@@ -426,45 +529,81 @@ export function ChessDesktopSidebar({ game, online }: ChessMatchPanelProps) {
         </div>
       </div>
 
-      {/* ── MOVE HISTORY TABLE ── */}
+      {/* ── MOVE HISTORY / ONLINE CHAT TABLE ── */}
       <div className="flex flex-col bg-slate-950/60 rounded-2xl border border-slate-800/60 overflow-hidden">
-        <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800/60">
-          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Move History</span>
-          <span className="text-[10px] font-bold text-slate-600">{movePairs.length}</span>
-        </div>
-
-        <div
-          ref={moveHistoryRef}
-          className="overflow-y-auto max-h-[130px] xl:max-h-[160px] min-h-[64px] scrollbar-thin scrollbar-thumb-slate-700/50"
-        >
-          {movePairs.length === 0 ? (
-            <p className="text-slate-600 text-center py-3 italic text-[11px]">No moves yet</p>
-          ) : (
-            <div className="font-mono text-[11px]">
-              {movePairs.map((pair, idx) => {
-                const isLatest = idx === movePairs.length - 1;
-                return (
-                  <div
-                    key={pair.num}
-                    className={`flex items-center px-3 py-1.5 ${
-                      isLatest
-                        ? "bg-amber-500/10 text-amber-200"
-                        : idx % 2 === 0
-                          ? "bg-transparent text-slate-300"
-                          : "bg-slate-900/40 text-slate-300"
-                    }`}
-                  >
-                    <span className="w-7 text-slate-600 font-bold">{pair.num}.</span>
-                    <span className={`flex-1 font-bold ${isLatest ? "text-amber-300" : ""}`}>{pair.white}</span>
-                    <span className={`flex-1 ${isLatest && pair.black ? "text-amber-300 font-bold" : ""}`}>
-                      {pair.black ?? ""}
-                    </span>
-                  </div>
-                );
-              })}
+        <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-slate-800/60 gap-1">
+          {isOnline ? (
+            <div className="flex items-center gap-1 w-full">
+              <button
+                type="button"
+                onClick={() => setActiveTab("moves")}
+                className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer ${
+                  activeTab === "moves"
+                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Moves ({movePairs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("chat")}
+                className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  activeTab === "chat"
+                    ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span>Chat{chatCount > 0 ? ` (${chatCount})` : ""}</span>
+              </button>
             </div>
+          ) : (
+            <>
+              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Move History</span>
+              <span className="text-[10px] font-bold text-slate-600">{movePairs.length}</span>
+            </>
           )}
         </div>
+
+        {isOnline && activeTab === "chat" ? (
+          <div className="p-2.5 h-[160px] xl:h-[185px] flex flex-col">
+            <MultiplayerMatchChat />
+          </div>
+        ) : (
+          <div
+            ref={moveHistoryRef}
+            className="overflow-y-auto max-h-[130px] xl:max-h-[160px] min-h-[64px] scrollbar-thin scrollbar-thumb-slate-700/50"
+          >
+            {movePairs.length === 0 ? (
+              <p className="text-slate-600 text-center py-3 italic text-[11px]">No moves yet</p>
+            ) : (
+              <div className="font-mono text-[11px]">
+                {movePairs.map((pair, idx) => {
+                  const isLatest = idx === movePairs.length - 1;
+                  return (
+                    <div
+                      key={pair.num}
+                      className={`flex items-center px-3 py-1.5 ${
+                        isLatest
+                          ? "bg-amber-500/10 text-amber-200"
+                          : idx % 2 === 0
+                            ? "bg-transparent text-slate-300"
+                            : "bg-slate-900/40 text-slate-300"
+                      }`}
+                    >
+                      <span className="w-7 text-slate-600 font-bold">{pair.num}.</span>
+                      <span className={`flex-1 font-bold ${isLatest ? "text-amber-300" : ""}`}>{pair.white}</span>
+                      <span className={`flex-1 ${isLatest && pair.black ? "text-amber-300 font-bold" : ""}`}>
+                        {pair.black ?? ""}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── MY CLOCK ── */}
@@ -607,10 +746,14 @@ export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomP
     handleResign,
   } = useChessPanelState(game, online);
 
+  const chatCount = useMultiplayerStore((st) => st.messages.length);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showChatModal, setShowChatModal] = useState(false);
 
   return (
     <div className="w-full flex flex-col gap-1.5 sm:gap-2">
+      {isOnline && <ChessOnlineStatusBanners compact />}
+
       {/* Player Card + Clock + Turn Pill */}
       <div className="flex items-center justify-between gap-1.5 sm:gap-2 p-1.5 sm:p-2 bg-[#0b0f1a]/95 backdrop-blur-xl border border-slate-800/80 rounded-2xl shadow-lg">
         <PlayerCard
@@ -654,6 +797,18 @@ export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomP
           <ScrollText size={14} className="text-amber-400" />
           <span>Moves ({movePairs.length})</span>
         </button>
+
+        {isOnline && (
+          <button
+            type="button"
+            onClick={() => setShowChatModal(true)}
+            className="py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-indigo-300 border border-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all cursor-pointer active:scale-95"
+            aria-label="Open Match Chat"
+          >
+            <MessageSquare size={14} className="text-indigo-400" />
+            <span>Chat{chatCount > 0 ? ` (${chatCount})` : ""}</span>
+          </button>
+        )}
 
         {isOnline ? (
           <button
@@ -739,6 +894,39 @@ export function ChessMobileBottom({ game, online, onReplay }: ChessMobileBottomP
             >
               Close
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── MOBILE ONLINE CHAT MODAL ── */}
+      {isOnline && showChatModal && (
+        <div className="lg:hidden fixed inset-0 z-[120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div
+            className="fixed inset-0"
+            onClick={() => setShowChatModal(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full max-w-sm bg-slate-900/98 border border-slate-700/80 rounded-3xl p-4 shadow-2xl flex flex-col gap-3 max-h-[82vh] overflow-hidden animate-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <MessageSquare size={16} className="text-indigo-400" />
+                <h3 className="text-sm font-black text-white">Match Chat</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChatModal(false)}
+                className="p-1.5 rounded-full bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                aria-label="Close chat"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <ChessOnlineStatusBanners />
+
+            <div className="h-[260px] flex flex-col">
+              <MultiplayerMatchChat />
+            </div>
           </div>
         </div>
       )}

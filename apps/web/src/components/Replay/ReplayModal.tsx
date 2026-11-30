@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { apiClient } from "../../services/api/client";
 import type { ReplayPackage, ReplayEventRecord } from "@gaming-hub/shared";
-import { summarizeReplayData, replayStepDuration } from "./replayPresentation";
+import { summarizeReplayData, replayStepDuration, extractReplaySummaryChips, parseFenBoard } from "./replayPresentation";
 import { CarromReplayBoard } from "./CarromReplayBoard";
 import toast from "react-hot-toast";
 
@@ -106,6 +106,12 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({ matchId, onClose }) =>
   const eventPreview = useMemo(() => currentEvent
     ? JSON.stringify(summarizeReplayData({ action: currentEvent.actionData, result: currentEvent.resultData }), null, 2)
     : "", [currentEvent]);
+  const summaryChips = useMemo(() => extractReplaySummaryChips(currentEvent), [currentEvent]);
+  const chessBoard = useMemo(() => {
+    if (replayPkg?.gameId !== "chess") return null;
+    const state = (currentEvent?.resultData?.state ?? replayPkg.initialState ?? replayPkg.finalState) as Record<string, unknown> | undefined;
+    return parseFenBoard(state?.fen);
+  }, [replayPkg, currentEvent]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 sm:p-6 overflow-y-auto">
@@ -190,6 +196,24 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({ matchId, onClose }) =>
               {replayPkg.gameId === "carrom" && <CarromReplayBoard
                 event={currentEvent} fallbackState={currentEvent?.resultData.state ?? (Object.keys(replayPkg.initialState).length ? replayPkg.initialState : replayPkg.finalState)}
                 isPlaying={isPlaying} speed={speed} />}
+              {chessBoard && (
+                <div className="flex justify-center">
+                  <div className="grid grid-cols-8 w-full max-w-[280px] sm:max-w-[320px] aspect-square rounded-xl overflow-hidden border-2 border-slate-700 shadow-lg select-none" aria-label="Chess Replay Board">
+                    {chessBoard.flatMap((row, r) =>
+                      row.map((glyph, c) => (
+                        <div
+                          key={`${r}-${c}`}
+                          className={`flex items-center justify-center text-xl sm:text-2xl leading-none ${
+                            (r + c) % 2 === 0 ? "bg-amber-100 text-slate-900" : "bg-amber-800 text-white"
+                          }`}
+                        >
+                          {glyph ?? ""}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
               {/* Event Board / State Visualizer */}
               <div className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-4">
                 <div className="flex items-center justify-between text-xs text-slate-400">
@@ -215,6 +239,17 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({ matchId, onClose }) =>
                         <span className="font-mono font-bold text-white">Seq #{currentEvent.sequence} (v{currentEvent.stateVersion})</span>
                       </div>
                     </div>
+
+                    {summaryChips.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {summaryChips.map((chip) => (
+                          <div key={`${chip.label}-${chip.value}`} className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs flex items-center gap-1.5">
+                            <span className="text-[10px] uppercase font-bold text-slate-400">{chip.label}:</span>
+                            <span className="font-bold text-indigo-300 font-mono">{chip.value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     <details className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800/80 font-mono text-xs text-slate-300 overflow-x-auto max-h-48">
                       <summary className="text-[10px] text-slate-400 uppercase font-bold mb-1 cursor-pointer">Action details</summary>

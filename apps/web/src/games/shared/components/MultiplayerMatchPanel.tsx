@@ -355,7 +355,10 @@ export function MultiplayerMatchPanel({
 
   if (!room) return null;
 
-  const participants = room.players.slice().sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0));
+  const participants = room.players
+    .filter((p) => !p.isSpectator)
+    .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0));
+  const prizePool = Math.round(room.stake * Math.max(participants.length, 2) * 0.9);
 
   return (
     <div className={`${className ?? (compact ? "w-full max-w-[320px] xl:max-w-[340px]" : "w-full max-w-xs")} flex flex-col gap-2.5 text-xs select-none`}>
@@ -513,11 +516,17 @@ export function MultiplayerMatchPanel({
       {!compact && (
         <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-[9px] text-slate-500">
           <TrendingUp className="w-3 h-3 text-indigo-400" />
-          Win to earn{" "}
-          <span className="text-amber-400 font-bold inline-flex items-center gap-1">
-            <Coins className="w-3 h-3 text-amber-400 inline-block" /> {Math.round(room.stake * 1.8)}
-          </span>{" "}
-          &amp; XP
+          {room.stake > 0 ? (
+            <>
+              Win to earn{" "}
+              <span className="text-amber-400 font-bold inline-flex items-center gap-1">
+                <Coins className="w-3 h-3 text-amber-400 inline-block" /> {prizePool}
+              </span>{" "}
+              &amp; XP
+            </>
+          ) : (
+            <>Win to earn XP</>
+          )}
         </div>
       )}
     </div>

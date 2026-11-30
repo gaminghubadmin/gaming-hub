@@ -22,14 +22,15 @@ export const GamePage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const room = useMultiplayerStore((s) => s.room);
+  const matchId = useMultiplayerStore((s) => s.matchId);
   const state = location.state as { mode?: 'ai' | 'multiplayer'; stake?: number } | null;
   const replayMatchId = new URLSearchParams(location.search).get('replayMatchId');
   const tournamentMatchId = new URLSearchParams(location.search).get('matchId');
-  const mode = replayMatchId ? 'ai' : state?.mode || 'ai';
-  const stake = state?.stake !== undefined ? state.stake : (mode === 'multiplayer' ? 100 : 0);
-
-  const room = useMultiplayerStore((s) => s.room);
-  const matchId = useMultiplayerStore((s) => s.matchId);
+  const hasMatchingOnlineRoom =
+    !!room && room.gameId === gameId && (room.status === 'playing' || room.status === 'ended');
+  const mode = replayMatchId ? 'ai' : (state?.mode ?? (hasMatchingOnlineRoom ? 'multiplayer' : 'ai'));
+  const stake = state?.stake !== undefined ? state.stake : (mode === 'multiplayer' ? (room?.stake ?? 100) : 0);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
 

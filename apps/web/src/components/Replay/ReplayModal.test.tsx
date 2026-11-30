@@ -17,6 +17,7 @@ vi.mock('../../services/api/client', () => ({ apiClient: { get: hooks.get } }));
 vi.mock('./CarromReplayBoard', () => ({ CarromReplayBoard: () => null }));
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn() } }));
 import { ReplayModal } from './ReplayModal';
+import { extractReplaySummaryChips, parseFenBoard } from './replayPresentation';
 function render(matchId = 'match-1') {
   hooks.cursor = 0; hooks.effects = [];
   return ReplayModal({ matchId, onClose: vi.fn() });
@@ -61,5 +62,30 @@ describe('saved replay lifecycle', () => {
     render(); hooks.effects[1]();
     vi.advanceTimersByTime(1000);
     expect(hooks.slots[3]).toBe(false);
+  });
+
+  it('extracts human-readable summary chips and parses chess FEN boards', () => {
+    const chips = extractReplaySummaryChips({
+      sequence: 1,
+      stateVersion: 2,
+      playerId: 'p1',
+      eventType: 'move',
+      timestamp: Date.now(),
+      actionData: { type: 'move', from: 'e2', to: 'e4', san: 'e4' },
+      resultData: { state: { turn: 'b', scores: [1, 0] } },
+    } as any);
+    expect(chips).toEqual([
+      { label: 'Action', value: 'move' },
+      { label: 'Move', value: 'e2 → e4' },
+      { label: 'SAN', value: 'e4' },
+      { label: 'Turn', value: 'Black' },
+      { label: 'Scores', value: '1 – 0' },
+    ]);
+
+    const board = parseFenBoard('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1');
+    expect(board).toHaveLength(8);
+    expect(board?.[0]?.[0]).toBe('♜');
+    expect(board?.[4]?.[4]).toBe('♙');
+    expect(parseFenBoard('invalid')).toBeNull();
   });
 });

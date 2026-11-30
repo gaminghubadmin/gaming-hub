@@ -3,7 +3,7 @@ import { GameWrapper } from "../../components/GameWrapper";
 import { FruitNinjaPhaserGame } from "./FruitNinjaPhaserGame";
 import { useMultiplayerStore } from "../../store/multiplayerStore";
 import { MultiplayerMatchPanel } from "../shared/components/MultiplayerMatchPanel";
-import { Trophy, RefreshCcw, Shield, Zap, Sparkles, Flame, Coins } from "lucide-react";
+import { Trophy, RefreshCcw, Shield, Zap, Sparkles, Flame, Coins, Swords, MessageSquare, Users, X } from "lucide-react";
 
 interface FruitNinjaProps {
   mode: "ai" | "multiplayer";
@@ -15,6 +15,7 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
   const isMultiplayer = initialMode === "multiplayer";
   const [isPlaying, setIsPlaying] = useState(isMultiplayer);
   const [playMode, setPlayMode] = useState<"classic" | "zen">("classic");
+  const [showMobilePanel, setShowMobilePanel] = useState(false);
   const room = useMultiplayerStore((s) => s.room);
 
   const activePlayMode = isMultiplayer ? "classic" : playMode;
@@ -57,6 +58,57 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
             <div className="hidden lg:flex flex-col flex-shrink-0 w-full max-w-[320px] xl:max-w-[340px] h-full max-h-[calc(100dvh-4.25rem)] justify-center py-1">
               <div className="overflow-y-auto max-h-full pr-1.5 custom-scrollbar">
                 <MultiplayerMatchPanel compact />
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Multiplayer Floating Toggle Button */}
+          {isMultiplayer && room && (
+            <button
+              type="button"
+              onClick={() => setShowMobilePanel(true)}
+              className="lg:hidden fixed bottom-5 left-4 z-[70] flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-900/95 text-white font-bold text-xs border border-indigo-500/50 shadow-2xl backdrop-blur-md hover:bg-indigo-950 transition-all cursor-pointer group active:scale-95"
+              aria-label="Open Match Details & Chat"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <Swords size={14} className="text-amber-400" />
+              <span>Match Details</span>
+              <MessageSquare size={13} className="text-indigo-300 ml-0.5" />
+            </button>
+          )}
+
+          {/* Mobile Multiplayer Modal */}
+          {isMultiplayer && room && showMobilePanel && (
+            <div className="lg:hidden fixed inset-0 z-[120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+              <div
+                className="fixed inset-0"
+                onClick={() => setShowMobilePanel(false)}
+                aria-hidden="true"
+              />
+              <div className="relative z-10 bg-slate-900/98 border border-slate-700/80 rounded-3xl p-4 max-h-[88vh] w-full max-w-sm overflow-y-auto flex flex-col gap-3 shadow-[0_20px_50px_rgba(0,0,0,0.8)] animate-in fade-in zoom-in-95 duration-200">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
+                      <Users size={15} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-white leading-tight">Multiplayer Match Panel</h3>
+                      <p className="text-[10px] text-slate-400">Room: <span className="font-mono font-bold text-indigo-300">{room.code}</span></p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMobilePanel(false)}
+                    className="p-1.5 rounded-full bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    aria-label="Close panel"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div className="py-1 flex justify-center">
+                  <MultiplayerMatchPanel compact={false} showControls={true} showChat={true} />
+                </div>
               </div>
             </div>
           )}
@@ -125,13 +177,22 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
             </div>
           )}
 
-          {/* Stake and play button */}
+          {/* Stake / practice label and play button */}
           <div className="w-full mt-5 pt-4 border-t border-slate-200 dark:border-slate-800">
             <div className="flex justify-between items-center mb-4">
-              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Entry Fee</span>
-              <span className="text-base font-black text-amber-500 dark:text-amber-400 flex items-center gap-1.5">
-                <Coins className="w-4 h-4 text-amber-400 shrink-0" /> {stake} <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Coins</span>
-              </span>
+              {isMultiplayer && stake > 0 ? (
+                <>
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Entry Fee</span>
+                  <span className="text-base font-black text-amber-500 dark:text-amber-400 flex items-center gap-1.5">
+                    <Coins className="w-4 h-4 text-amber-400 shrink-0" /> {stake} <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Coins</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Practice Mode</span>
+                  <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Free Play</span>
+                </>
+              )}
             </div>
 
             <button

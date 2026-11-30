@@ -180,13 +180,22 @@ export const LudoGame: React.FC<LudoGameProps> = ({ mode: initialMode, stake, on
             </div>
           </div>
 
-          {/* Stake and Play Button */}
+          {/* Stake / practice label and Play Button */}
           <div className="w-full mt-5 pt-4 border-t border-slate-200 dark:border-slate-800/80">
             <div className="flex justify-between items-center mb-4">
-              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Entry Fee</span>
-              <span className="text-base font-black text-amber-500 dark:text-amber-400 flex items-center gap-1.5">
-                <Coins className="w-4 h-4 text-amber-400 shrink-0" /> {stake} <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Coins</span>
-              </span>
+              {isMultiplayer && stake > 0 ? (
+                <>
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Entry Fee</span>
+                  <span className="text-base font-black text-amber-500 dark:text-amber-400 flex items-center gap-1.5">
+                    <Coins className="w-4 h-4 text-amber-400 shrink-0" /> {stake} <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Coins</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest">Practice Mode</span>
+                  <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Free Play</span>
+                </>
+              )}
             </div>
 
             <button
