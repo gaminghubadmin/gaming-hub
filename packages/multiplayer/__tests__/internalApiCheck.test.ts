@@ -57,4 +57,18 @@ describe("startup internal API authentication check", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(log.info).toHaveBeenCalledWith({ status: 200 }, expect.stringContaining("INTERNAL_API_AUTH_OK"));
   });
+
+  it("retries on transient 429/503 statuses while the API is waking up", async () => {
+    const log = logger();
+    const cancel = vi.fn();
+    const request = vi.fn()
+      .mockResolvedValueOnce({ status: 429, body: { cancel } })
+      .mockResolvedValueOnce({ status: 503, body: { cancel } })
+      .mockResolvedValueOnce({ status: 200, body: { cancel } });
+    vi.stubGlobal("fetch", request);
+    const result = await checkInternalApiAuth("https://api.example", key, log, 3, 10);
+    expect(result).toBe(true);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(log.info).toHaveBeenCalledWith({ status: 200 }, expect.stringContaining("INTERNAL_API_AUTH_OK"));
+  });
 });

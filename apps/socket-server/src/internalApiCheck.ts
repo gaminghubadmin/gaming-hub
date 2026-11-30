@@ -28,6 +28,9 @@ export async function checkInternalApiAuth(
       } else if (response.status === 401 || response.status === 403) {
         logger.error(details, "INTERNAL_API_AUTH_REJECTED: API rejected the running socket server service key; verify both services' deployed INTERNAL_API_KEY values");
         return false;
+      } else if ((response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504) && attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        continue;
       } else {
         logger.warn(details, "INTERNAL_API_AUTH_UNCONFIRMED: API probe returned an unexpected status; check API_URL and API availability");
         return false;

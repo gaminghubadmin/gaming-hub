@@ -85,8 +85,9 @@ function toErrorPayload(error: unknown): SocketErrorPayload {
 let io!: Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents>;
 
 async function main(): Promise<void> {
-  const retries = env.NODE_ENV === "development" ? 10 : 3;
-  if (!await checkInternalApiAuth(env.API_URL, env.INTERNAL_API_KEY, logger, retries, 1000) && env.distributedMatches) {
+  const retries = env.NODE_ENV === "development" ? 10 : 8;
+  const retryDelayMs = env.NODE_ENV === "development" ? 1000 : 3000;
+  if (!await checkInternalApiAuth(env.API_URL, env.INTERNAL_API_KEY, logger, retries, retryDelayMs) && env.distributedMatches) {
     throw new Error("INTERNAL_API_AUTH_REQUIRED_FOR_DURABLE_MATCHES");
   }
   // Create Socket.IO server first so it's available for internal API handlers

@@ -133,7 +133,8 @@ export function buildApp() {
     timeWindow: "1 minute",
     allowList: (req) =>
       req.url.startsWith("/health") ||
-      (req.url.startsWith("/internal/") && isValidInternalApiKey(req.headers["x-internal-key"])),
+      ((req.url.startsWith("/internal/") || req.url === "/metrics") &&
+        isValidInternalApiKey(req.headers["x-internal-key"])),
     // The plugin throws whatever this builder returns, so return an AppError
     // for our error handler to translate into a proper 429 response.
     errorResponseBuilder: (_req, context) =>
