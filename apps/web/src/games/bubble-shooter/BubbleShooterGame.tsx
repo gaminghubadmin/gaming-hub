@@ -9,7 +9,8 @@ import { BubbleShooterOverlays } from './components/BubbleShooterOverlays';
 import { BUBBLE_SHOOTER_GEOMETRY, bubbleGridX as getGridX, bubbleGridY as getGridY, traceBubbleShot } from '@gaming-hub/game-engine';
 import type { BubbleShooterPlayerState, BubbleShooterServerState } from '@gaming-hub/game-engine';
 import { BubbleMultiplayerPresentation, createBubbleFlight, advanceBubbleFlight, bubbleShotEffects } from './utils/multiplayerPresentation';
-import { Trophy, Zap, Flame, RefreshCcw, HelpCircle, Shield, Users, X, Swords } from 'lucide-react';
+import { bubbleAudio } from './utils/bubbleAudio';
+import { Trophy, Flame, RefreshCcw, HelpCircle, Users, X, Volume2, VolumeX, Clock } from 'lucide-react';
 
 interface BubbleShooterProps {
   mode: 'ai' | 'multiplayer';
@@ -18,12 +19,11 @@ interface BubbleShooterProps {
 }
 
 type RemotePlayer = BubbleShooterPlayerState;
-type RemoteState = BubbleShooterServerState;
+type RemoteState = BubbleShooterServerState & { matchRemainingMs?: number };
 
 const COLORS = ['#fb7185', '#818cf8', '#34d399', '#fbbf24', '#c084fc'];
 const RADIUS = BUBBLE_SHOOTER_VISUAL_CONFIG.radius; // 16
 const DIAMETER = RADIUS * 2; // 32
-const ROWS = BUBBLE_SHOOTER_VISUAL_CONFIG.rows;
 const COLS = BUBBLE_SHOOTER_VISUAL_CONFIG.cols;
 const ROW_HEIGHT = RADIUS * Math.sqrt(3); // ~27.7
 const CANVAS_WIDTH = BUBBLE_SHOOTER_VISUAL_CONFIG.canvasWidth; // 384
@@ -31,6 +31,13 @@ const CANVAS_HEIGHT = BUBBLE_SHOOTER_VISUAL_CONFIG.canvasHeight; // 580
 const SHOOTER_X = BUBBLE_SHOOTER_GEOMETRY.shooterX;
 const SHOOTER_Y = BUBBLE_SHOOTER_GEOMETRY.shooterY;
 const SPEED = BUBBLE_SHOOTER_VISUAL_CONFIG.speed; // 1200
+
+function formatMatchTimer(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${String(sec).padStart(2, '0')}`;
+}
 
 type GridBubble = {
   row: number;
@@ -94,13 +101,23 @@ const OpponentMiniBoard: React.FC<{ player: RemotePlayer; name: string }> = ({ p
     if (!ctx) return;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const scale = canvas.width / CANVAS_WIDTH;
+    const scale = Math.min(canvas.width / CANVAS_WIDTH, canvas.height / CANVAS_HEIGHT);
     ctx.save();
     ctx.scale(scale, scale);
 
     // Dark arena background
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Danger line
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(0, SHOOTER_Y - 10);
+    ctx.lineTo(CANVAS_WIDTH, SHOOTER_Y - 10);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
     player.grid.forEach((b) => {
       const x = getGridX(b.row, b.col);
@@ -113,14 +130,25 @@ const OpponentMiniBoard: React.FC<{ player: RemotePlayer; name: string }> = ({ p
 
   return (
     <div className="flex flex-col items-center bg-slate-900/90 border border-slate-800 p-3 rounded-2xl shadow-xl w-full">
-      <div className="flex items-center justify-between w-full mb-1.5 px-1">
+      <div className="flex items-center justify-between gap-1.5 w-full mb-1.5 px-1">
         <span className="text-xs font-bold text-slate-300 truncate">⚔️ {name}</span>
-        <span className="text-xs font-black text-amber-400">{player.score} pts</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {player.status !== 'playing' && (
+            <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${
+              player.status === 'won'
+                ? 'text-emerald-400 bg-emerald-950/50 border-emerald-500/40'
+                : 'text-rose-400 bg-rose-950/50 border-rose-500/40'
+            }`}>
+              {player.status === 'won' ? 'Won' : 'Out'}
+            </span>
+          )}
+          <span className="text-xs font-black text-amber-400">{player.score} pts</span>
+        </div>
       </div>
       <canvas
         ref={canvasRef}
         width={160}
-        height={240}
+        height={242}
         className="rounded-xl border border-slate-800 bg-[#070b14] shadow-inner"
       />
     </div>
@@ -137,7 +165,10 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   const isSpectator = useMultiplayerStore((s) => s.isSpectator);
   const room = useMultiplayerStore((s) => s.room);
   const matchId = useMultiplayerStore((s) => s.matchId);
+  const rematchState = useMultiplayerStore((s) => s.rematchState);
   const roomPlayers = room?.players ?? [];
+  const spectatorMode = isMultiplayer && (Boolean(isSpectator) || mySeat == null);
+  const watchedSeat = spectatorMode ? 0 : mySeat;
 
   const [score, setScore] = useState(0);
   const [shotsUntilDrop, setShotsUntilDrop] = useState(2);
@@ -146,8 +177,11 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   const [gameOver, setGameOver] = useState(false);
   const [win, setWin] = useState(false);
   const [lose, setLose] = useState(false);
+  const [isDraw, setIsDraw] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showMobileMatchModal, setShowMobileMatchModal] = useState(false);
+  const [isMuted, setIsMuted] = useState(() => bubbleAudio.isMuted());
+  const [clockNow, setClockNow] = useState(() => Date.now());
 
   // Game State Refs
   const gridRef = useRef<GridBubble[]>([]);
@@ -167,8 +201,9 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   const shotTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presentedSequenceRef = useRef(0);
   const hasPresentedStateRef = useRef(false);
+  const finishedSoundPlayedRef = useRef(false);
   const [shotError, setShotError] = useState<string | null>(null);
-  const trajectoryCacheRef = useRef<{ grid: GridBubble[]; angle: number; points: { x: number; y: number }[] } | null>(null);
+  const trajectoryCacheRef = useRef<{ grid: GridBubble[]; topOffset: number; angle: number; points: { x: number; y: number }[] } | null>(null);
   const comboStreakRef = useRef(0);
 
   const getNextBubble = useCallback((): { color: string; type: 'normal' | 'bomb' | 'rainbow' } => {
@@ -219,35 +254,59 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   }, [initGrid, isMultiplayer]);
 
   const applyMultiplayerSnapshot = useCallback((s: RemoteState) => {
-    const me = s.players.find(p => p.seat === mySeat);
+    const me = s.players.find(p => p.seat === watchedSeat) ?? s.players[0];
     if (!me) return;
+    const prevTopOffset = topOffsetRef.current;
+    const prevSeq = presentedSequenceRef.current;
     const shot = me.lastShot;
-    if (shot && hasPresentedStateRef.current && shot.sequence > presentedSequenceRef.current) {
+    const isNewShot = Boolean(shot && hasPresentedStateRef.current && shot.sequence > prevSeq);
+
+    if (isNewShot && shot) {
       presentedSequenceRef.current = shot.sequence;
       const effects = bubbleShotEffects(gridRef.current, me);
       if (shot.result !== 'miss' && shot.matchedCount > 0) {
         effects.popped.forEach(b => {
           for (let i = 0; i < 8; i++) particlesRef.current.push({
-            x: getGridX(b.row, b.col), y: getGridY(b.row, topOffsetRef.current), vx: (Math.random() - 0.5) * 550,
+            x: getGridX(b.row, b.col), y: getGridY(b.row, prevTopOffset), vx: (Math.random() - 0.5) * 550,
             vy: (Math.random() - 0.5) * 550 - 80, life: 0.6, maxLife: 0.6,
             color: b.color, size: 3,
           });
         });
         effects.dropped.forEach(b => fallingBubblesRef.current.push({
-          x: getGridX(b.row, b.col), y: getGridY(b.row, topOffsetRef.current),
+          x: getGridX(b.row, b.col), y: getGridY(b.row, prevTopOffset),
           vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120,
           rotation: 0, vRot: (Math.random() - 0.5) * 8, color: b.color, type: b.type,
         }));
         floatingTextsRef.current.push({
-          x: getGridX(shot.row, shot.col), y: getGridY(shot.row, topOffsetRef.current),
+          x: getGridX(shot.row, shot.col), y: getGridY(shot.row, prevTopOffset),
           text: `+${shot.points}${me.combo > 1 ? ` · ${me.combo}x COMBO` : ''}`,
           life: 1.2, maxLife: 1.2, color: '#34d399', scale: 1.3,
         });
         setPoppedCount(p => p + shot.matchedCount + shot.droppedCount);
         setBestCombo(previous => Math.max(previous, me.combo));
         if (!prefersReducedMotion()) screenShakeRef.current = shot.type === 'bomb' ? 14 : 5;
+        if (shot.type === 'bomb') bubbleAudio.play('bomb');
+        else if (me.combo > 1) bubbleAudio.play('combo');
+        else bubbleAudio.play('pop');
+        if (shot.droppedCount > 0) bubbleAudio.play('drop');
       }
     }
+
+    // Warn player when opponent's combo/bomb sends a garbage penalty row onto their board
+    if (hasPresentedStateRef.current && me.topOffset > prevTopOffset && !isNewShot) {
+      floatingTextsRef.current.push({
+        x: CANVAS_WIDTH / 2,
+        y: 120,
+        text: '⚠️ INCOMING ROW!',
+        life: 1.3,
+        maxLife: 1.3,
+        color: '#f43f5e',
+        scale: 1.4,
+      });
+      if (!prefersReducedMotion()) screenShakeRef.current = Math.max(screenShakeRef.current, 8);
+      bubbleAudio.play('garbage');
+    }
+
     if (!hasPresentedStateRef.current) presentedSequenceRef.current = shot?.sequence ?? 0;
     hasPresentedStateRef.current = true;
     gridRef.current = me.grid.map(b => ({ ...b, x: getGridX(b.row, b.col), y: getGridY(b.row, me.topOffset) }));
@@ -262,11 +321,28 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
     if (shotTimeoutRef.current !== null) clearTimeout(shotTimeoutRef.current);
     shotTimeoutRef.current = null;
     setScore(me.score);
-    const won = me.status === 'won' || s.winnerSeats.includes(mySeat!);
-    setWin(won);
-    setGameOver(!won && me.status === 'eliminated' && !s.finished);
-    setLose(!won && s.finished);
-  }, [mySeat]);
+
+    const drawOutcome = Boolean(
+      s.finished && (s.result === 'draw' || s.winnerSeats.length === 0 || s.winnerSeats.length > 1),
+    );
+    if (spectatorMode) {
+      setWin(false);
+      setLose(false);
+      setIsDraw(drawOutcome);
+      setGameOver(Boolean(s.finished && !drawOutcome));
+    } else {
+      const won = !drawOutcome && (me.status === 'won' || (mySeat != null && s.winnerSeats.includes(mySeat)));
+      setWin(won);
+      setIsDraw(drawOutcome);
+      setGameOver(!won && !drawOutcome && me.status === 'eliminated' && !s.finished);
+      setLose(!won && !drawOutcome && s.finished);
+      if (s.finished && !finishedSoundPlayedRef.current) {
+        finishedSoundPlayedRef.current = true;
+        if (won) bubbleAudio.play('win');
+        else if (!drawOutcome) bubbleAudio.play('lose');
+      }
+    }
+  }, [mySeat, spectatorMode, watchedSeat]);
 
   // A rematch/rejoin gets a fresh presentation, but reconnect snapshots keep the server board.
   useEffect(() => {
@@ -275,12 +351,19 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
     movingBubbleRef.current = null;
     presentedSequenceRef.current = 0;
     hasPresentedStateRef.current = false;
+    finishedSoundPlayedRef.current = false;
     fallingBubblesRef.current = [];
     particlesRef.current = [];
     floatingTextsRef.current = [];
     setShotError(null);
     setPoppedCount(0);
     setBestCombo(0);
+    setWin(false);
+    setLose(false);
+    setIsDraw(false);
+    setGameOver(false);
+    setScore(0);
+    setShotsUntilDrop(2);
     return () => {
       multiplayerPresentationRef.current = new BubbleMultiplayerPresentation();
       if (shotTimeoutRef.current !== null) clearTimeout(shotTimeoutRef.current);
@@ -289,10 +372,27 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   }, [matchId, mySeat, isMultiplayer]);
 
   useEffect(() => {
-    if (!isMultiplayer || !gameState || mySeat == null) return;
-    const snapshot = multiplayerPresentationRef.current.receive(gameState as RemoteState, mySeat);
+    if (!isMultiplayer || !gameState || watchedSeat == null) return;
+    const snapshot = multiplayerPresentationRef.current.receive(gameState as RemoteState, watchedSeat);
     if (snapshot) applyMultiplayerSnapshot(snapshot);
-  }, [gameState, mySeat, isMultiplayer, matchId, applyMultiplayerSnapshot]);
+  }, [gameState, watchedSeat, isMultiplayer, matchId, applyMultiplayerSnapshot]);
+
+  // Live countdown ticker for multiplayer match timer (pauses cleanly when finished/paused/offline)
+  const remoteStateForClock = isMultiplayer ? (gameState as RemoteState | null) : null;
+  const clockActive = Boolean(
+    isMultiplayer &&
+    remoteStateForClock &&
+    !remoteStateForClock.finished &&
+    !remoteStateForClock.paused &&
+    remoteStateForClock.matchTimerConfig &&
+    remoteStateForClock.matchStartedAtMs != null,
+  );
+  useEffect(() => {
+    if (!clockActive) return;
+    setClockNow(Date.now());
+    const id = setInterval(() => setClockNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [clockActive]);
 
   // ─── 60 FPS Game Loop ───────────────────────────────────────────────────────
   useGameLoop((dt) => {
@@ -465,6 +565,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       const isOver = gridRef.current.some((b) => b.y + RADIUS >= SHOOTER_Y - 10);
       if (isOver) {
         setGameOver(true);
+        bubbleAudio.play('lose');
       }
     };
 
@@ -527,33 +628,48 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       }
 
       if (matched.length >= 3 || bubble.type === 'bomb') {
-        // Success match
+        // Success match — matches server scoring spec
         comboStreakRef.current += 1;
-        if (comboStreakRef.current > bestCombo) {
-          setBestCombo(comboStreakRef.current);
-        }
+        const nextCombo = comboStreakRef.current;
+        setBestCombo((prev) => Math.max(prev, nextCombo));
 
         matched.forEach((b) => spawnParticles(b.x, b.y, b.color, bubble.type === 'bomb' ? 16 : 8));
         gridRef.current = gridRef.current.filter((b) => !matched.includes(b));
 
-        const pts = matched.length * 10 * (bubble.type === 'bomb' ? 2 : 1) + (comboStreakRef.current > 1 ? comboStreakRef.current * 10 : 0);
+        const basePoints = 30 + (matched.length > 3 ? (matched.length - 3) * 10 : 0);
+        const comboBonus = nextCombo > 1 ? nextCombo * 15 : 0;
+        const pts = (basePoints + comboBonus) * (bubble.type === 'bomb' ? 2 : 1);
         setScore((s) => s + pts);
         setPoppedCount((p) => p + matched.length);
 
-        if (matched.length >= 4 || bubble.type === 'bomb' || comboStreakRef.current >= 2) {
+        if (bubble.type === 'bomb') bubbleAudio.play('bomb');
+        else if (nextCombo > 1) bubbleAudio.play('combo');
+        else bubbleAudio.play('pop');
+
+        if (matched.length >= 4 || bubble.type === 'bomb' || nextCombo >= 2) {
           const label = bubble.type === 'bomb'
             ? '💣 BOOM!'
-            : comboStreakRef.current >= 3
-              ? `⚡ ${comboStreakRef.current}x COMBO!`
+            : nextCombo >= 3
+              ? `⚡ ${nextCombo}x COMBO!`
               : '✨ GREAT!';
           spawnFloatingText(newBubble.x, newBubble.y, label, bubble.type === 'bomb' ? '#f43f5e' : '#10b981');
           triggerScreenShake(bubble.type === 'bomb' ? 14 : 5);
         }
 
+        const beforeDrop = gridRef.current.length;
         dropFloatingBubbles();
+        if (gridRef.current.length < beforeDrop) bubbleAudio.play('drop');
       } else {
         comboStreakRef.current = 0;
         spawnFloatingText(newBubble.x, newBubble.y, 'MISS', '#94a3b8');
+      }
+
+      // Check board-clear victory BEFORE dropping a new row so clearing the final
+      // bubble on an even-numbered shot still wins!
+      if (gridRef.current.length === 0) {
+        setWin(true);
+        bubbleAudio.play('win');
+        return;
       }
 
       // Increment shot counter & drop row every 2 shots
@@ -566,11 +682,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
         addNewRow();
       }
 
-      if (gridRef.current.length === 0) {
-        setWin(true);
-      } else {
-        checkGameOver();
-      }
+      checkGameOver();
     };
 
     // ── Update Logic ──
@@ -592,8 +704,10 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       }
       if (movingBubbleRef.current && !isMultiplayer) {
         const b = movingBubbleRef.current;
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
+        // Sub-step solo flight at the canonical shotStep (1/240s) to prevent tunneling on lag spikes
+        const subStep = BUBBLE_SHOOTER_GEOMETRY.shotStep;
+        let remainingDt = Math.min(0.1, Math.max(0, dt));
+        let landed = false;
 
         // Fading tail particles
         if (Math.random() < 0.4) {
@@ -609,28 +723,32 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
           });
         }
 
-        // Wall collisions
-        if (b.x - RADIUS < 0) { b.x = RADIUS; b.vx *= -1; }
-        if (b.x + RADIUS > CANVAS_WIDTH) { b.x = CANVAS_WIDTH - RADIUS; b.vx *= -1; }
-        if (b.y - RADIUS < 0) {
-          b.y = RADIUS;
-          if (!isMultiplayer) snapBubble(b);
-          movingBubbleRef.current = null;
-          return;
-        }
+        while (remainingDt > 0 && !landed) {
+          const stepDt = Math.min(subStep, remainingDt);
+          remainingDt -= stepDt;
+          b.x += b.vx * stepDt;
+          b.y += b.vy * stepDt;
 
-        // Bubble collisions
-        let hit = false;
-        for (const gb of gridRef.current) {
-          const dst = Math.hypot(b.x - gb.x, b.y - gb.y);
-          if (dst < DIAMETER - 2) {
-            hit = true;
+          // Wall collisions
+          if (b.x - RADIUS < 0) { b.x = RADIUS; b.vx *= -1; }
+          if (b.x + RADIUS > CANVAS_WIDTH) { b.x = CANVAS_WIDTH - RADIUS; b.vx *= -1; }
+          if (b.y - RADIUS < 0) {
+            b.y = RADIUS;
+            landed = true;
             break;
+          }
+
+          // Bubble collisions (matches traceBubbleShot threshold DIAMETER - 2)
+          for (const gb of gridRef.current) {
+            if (Math.hypot(b.x - gb.x, b.y - gb.y) < DIAMETER - 2) {
+              landed = true;
+              break;
+            }
           }
         }
 
-        if (hit) {
-          if (!isMultiplayer) snapBubble(b);
+        if (landed) {
+          snapBubble(b);
           movingBubbleRef.current = null;
         }
       }
@@ -661,79 +779,29 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       floatingTextsRef.current = floatingTextsRef.current.filter((t) => t.life > 0);
     };
 
-    // ── Raycast Trajectory Math ──
+    // ── Raycast Trajectory Math (unified deterministic trace for both solo & multiplayer) ──
     const getTrajectoryPoints = () => {
-      if (movingBubbleRef.current || (isMultiplayer && multiplayerPresentationRef.current.busy)) return { points: [], phantom: undefined };
-
-      const points: Array<{ x: number; y: number }> = [{ x: SHOOTER_X, y: SHOOTER_Y }];
-      let tx: number = SHOOTER_X;
-      let ty: number = SHOOTER_Y;
+      if (spectatorMode || movingBubbleRef.current || (isMultiplayer && multiplayerPresentationRef.current.busy)) {
+        return { points: [], phantom: undefined };
+      }
 
       const dx = mousePosRef.current.x - SHOOTER_X;
       const dy = mousePosRef.current.y - SHOOTER_Y;
       const angle = Math.atan2(dy, dx);
 
-      if (isMultiplayer) {
-        const cached = trajectoryCacheRef.current;
-        if (!cached || cached.grid !== gridRef.current || cached.angle !== angle) {
-          trajectoryCacheRef.current = { grid: gridRef.current, angle, points: traceBubbleShot(gridRef.current, topOffsetRef.current, angle).points };
-        }
-        const traced = trajectoryCacheRef.current!.points;
-        const hit = traced[traced.length - 1]!;
-        return { points: traced, phantom: { ...hit, ...loadedBubbleRef.current } };
+      let cached = trajectoryCacheRef.current;
+      if (!cached || cached.grid !== gridRef.current || cached.topOffset !== topOffsetRef.current || cached.angle !== angle) {
+        cached = {
+          grid: gridRef.current,
+          topOffset: topOffsetRef.current,
+          angle,
+          points: traceBubbleShot(gridRef.current, topOffsetRef.current, angle).points,
+        };
+        trajectoryCacheRef.current = cached;
       }
-
-      let tvx = Math.cos(angle);
-      let tvy = Math.sin(angle);
-
-      let bounces = 0;
-      const step = 4;
-      let hit = false;
-      let phantom: { x: number; y: number; color: string; type: 'normal' | 'bomb' | 'rainbow' } | undefined;
-
-      for (let iter = 0; iter < 450 && !hit; iter++) {
-        tx += tvx * step;
-        ty += tvy * step;
-
-        if (tx - RADIUS <= 0) {
-          tx = RADIUS;
-          tvx *= -1;
-          points.push({ x: tx, y: ty });
-          bounces++;
-        } else if (tx + RADIUS >= CANVAS_WIDTH) {
-          tx = CANVAS_WIDTH - RADIUS;
-          tvx *= -1;
-          points.push({ x: tx, y: ty });
-          bounces++;
-        }
-
-        if (ty - RADIUS <= 0) {
-          hit = true;
-          points.push({ x: tx, y: ty });
-          break;
-        }
-
-        for (const gb of gridRef.current) {
-          if (Math.hypot(tx - gb.x, ty - gb.y) < DIAMETER - 1) {
-            hit = true;
-            points.push({ x: tx, y: ty });
-            phantom = {
-              x: tx,
-              y: ty,
-              color: loadedBubbleRef.current.color,
-              type: loadedBubbleRef.current.type,
-            };
-            break;
-          }
-        }
-        if (bounces > BUBBLE_SHOOTER_VISUAL_CONFIG.aimGuide.bounceLimit) break;
-      }
-
-      if (!hit && points[points.length - 1]?.x !== tx) {
-        points.push({ x: tx, y: ty });
-      }
-
-      return { points, phantom };
+      const traced = cached.points;
+      const hit = traced[traced.length - 1]!;
+      return { points: traced, phantom: { ...hit, ...loadedBubbleRef.current } };
     };
 
     // ── Drawing Frame ──
@@ -823,7 +891,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       });
 
       // 7. Aiming Trajectory Guide
-      if (!movingBubbleRef.current && !gameOver && !win && !lose && !showRules) {
+      if (!spectatorMode && !movingBubbleRef.current && !gameOver && !win && !lose && !isDraw && !showRules) {
         const { points, phantom } = getTrajectoryPoints();
         Bubble3DRenderer.drawAimGuide(ctx, points, phantom);
       }
@@ -850,11 +918,11 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
 
     update();
     draw();
-  }, !(gameOver || win || lose || showRules));
+  }, !(gameOver || win || lose || isDraw || showRules));
 
   // ─── Input Handlers (Mouse & Touch) ─────────────────────────────────────────
   const updateAimCoords = (clientX: number, clientY: number) => {
-    if (!canvasRef.current || movingBubbleRef.current || gameOver || win || lose) return;
+    if (!canvasRef.current || spectatorMode || movingBubbleRef.current || gameOver || win || lose || isDraw) return;
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
 
@@ -899,7 +967,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       if (Date.now() - lastTouchShotAtRef.current < 500) return;
       updateAimCoords(event.clientX, event.clientY);
     }
-    if (movingBubbleRef.current || gameOver || win || lose || showRules) return;
+    if (movingBubbleRef.current || gameOver || win || lose || isDraw || showRules) return;
 
     const dx = mousePosRef.current.x - SHOOTER_X;
     const dy = mousePosRef.current.y - SHOOTER_Y;
@@ -912,6 +980,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       const player = (gameState as RemoteState).players.find(p => p.seat === mySeat);
       if (!shot || !player) return;
       setShotError(null);
+      bubbleAudio.play('shoot');
       const flight = createBubbleFlight(player, angle, shot.bubble);
       remoteFlightRef.current = flight;
       movingBubbleRef.current = flight;
@@ -933,6 +1002,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
       return;
     }
 
+    bubbleAudio.play('shoot');
     movingBubbleRef.current = {
       x: SHOOTER_X,
       y: SHOOTER_Y,
@@ -947,9 +1017,24 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
     nextBubbleRef.current = getNextBubble();
   };
 
+  const handleToggleMute = () => {
+    setIsMuted(bubbleAudio.toggleMute());
+  };
+
+  const myUserId = roomPlayers.find((p) => p.seat === mySeat)?.id;
+  const isRematchRequestedByMe = Boolean(myUserId && rematchState?.requestedBy?.includes(myUserId));
+  const isRematchRequestedByOpponent = Boolean(
+    rematchState?.active && (rematchState.requestedBy?.length ?? 0) > 0 && !isRematchRequestedByMe,
+  );
+
   const handleReplay = () => {
     if (isMultiplayer) {
-      void useMultiplayerStore.getState().rematch();
+      const store = useMultiplayerStore.getState();
+      if (isRematchRequestedByOpponent) {
+        void store.acceptRematch?.();
+      } else if (!isRematchRequestedByMe) {
+        void (store.requestRematch ? store.requestRematch() : store.rematch?.());
+      }
       return;
     }
     setScore(0);
@@ -958,6 +1043,7 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
     setGameOver(false);
     setWin(false);
     setLose(false);
+    setIsDraw(false);
     movingBubbleRef.current = null;
     fallingBubblesRef.current = [];
     particlesRef.current = [];
@@ -977,12 +1063,46 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
   const winnerSeat = winnerSeats[0] != null ? winnerSeats[0] : null;
   const winnerName = winnerSeat != null ? (namesBySeat[winnerSeat] ?? `Player ${winnerSeat + 1}`) : null;
 
-  const oppPlayer = serverPlayers.find((p) => p.seat !== mySeat);
+  const leftPlayer = serverPlayers.find((p) => p.seat === watchedSeat) ?? serverPlayers[0];
+  const oppPlayer = serverPlayers.find((p) => p.seat !== (leftPlayer?.seat ?? watchedSeat));
+  const leftName = spectatorMode
+    ? (leftPlayer ? (namesBySeat[leftPlayer.seat] ?? leftPlayer.name) : 'Player 1')
+    : 'You';
   const oppScore = oppPlayer?.score ?? 0;
   const oppName = oppPlayer ? (namesBySeat[oppPlayer.seat] ?? oppPlayer.name) : 'Opponent';
 
+  // Compute live remaining match timer for multiplayer HUD
+  let remainingMatchMs: number | null = null;
+  if (isMultiplayer && remoteState?.matchTimerConfig) {
+    if (remoteState.finished) {
+      remainingMatchMs = 0;
+    } else if (remoteState.paused && typeof remoteState.matchRemainingMs === 'number') {
+      remainingMatchMs = remoteState.matchRemainingMs;
+    } else if (remoteState.matchStartedAtMs != null) {
+      const elapsed = Math.max(0, clockNow - remoteState.matchStartedAtMs);
+      remainingMatchMs = Math.max(0, remoteState.matchTimerConfig.matchDurationMs - elapsed);
+    } else if (typeof remoteState.matchRemainingMs === 'number') {
+      remainingMatchMs = remoteState.matchRemainingMs;
+    } else {
+      remainingMatchMs = remoteState.matchTimerConfig.matchDurationMs;
+    }
+  }
+
+  const effectiveGameOver = Boolean(
+    gameOver || win || lose || isDraw || (isMultiplayer && (remoteState?.finished || winner)),
+  );
+
   return (
-    <GameWrapper title="Bubble Shooter 3D" gameId="bubble-shooter" mode={mode} stake={stake} onBack={onBack} isFullscreen isGameOver={gameOver || win || lose}>
+    <GameWrapper
+      title="Bubble Shooter 3D"
+      gameId="bubble-shooter"
+      mode={mode}
+      stake={stake}
+      onBack={onBack}
+      isFullscreen
+      isGameOver={effectiveGameOver}
+      readyForMultiplayer={true}
+    >
       <div className="flex flex-col lg:flex-row items-center justify-center gap-3 xl:gap-6 w-full h-full p-1 sm:p-2 lg:p-3 relative select-none overflow-hidden">
         
         {/* CENTER PLAYFIELD CONTAINER */}
@@ -992,19 +1112,19 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
           {isMultiplayer ? (
             <div className="w-full mb-2 bg-[#0c101d]/95 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-2 sm:p-2.5 shadow-xl select-none">
               <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-                {/* You */}
+                {/* You / Player 1 (Spectator) */}
                 <div className={`flex-1 flex items-center gap-2 p-1.5 sm:p-2 rounded-xl border transition-all ${
                   score >= oppScore && score > 0
                     ? 'bg-emerald-950/30 border-emerald-500/40 shadow-sm'
                     : 'bg-slate-900/80 border-slate-800'
                 }`}>
-                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center font-black text-[10px] text-indigo-300 shrink-0">
-                    YOU
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center font-black text-[10px] text-indigo-300 shrink-0 uppercase">
+                    {spectatorMode ? leftName.slice(0, 2) : 'YOU'}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                      <span>You</span>
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="truncate">{leftName}</span>
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                     </div>
                     <div className="text-base sm:text-lg font-black font-mono text-white leading-none mt-0.5">
                       {score.toLocaleString()} <span className="text-[9px] font-bold text-slate-500">pts</span>
@@ -1012,15 +1132,28 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
                   </div>
                 </div>
 
-                {/* Center match info */}
-                <div className="flex flex-col items-center justify-center px-0.5 shrink-0">
+                {/* Center match info: Match Clock + Drop counter + Mobile Screen toggle */}
+                <div className="flex flex-col items-center justify-center px-0.5 shrink-0 gap-1">
+                  {remainingMatchMs !== null && (
+                    <div className={`flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black font-mono ${
+                      remainingMatchMs <= 10_000
+                        ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                        : remainingMatchMs <= 30_000
+                          ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                          : 'bg-slate-800/90 border-slate-700 text-slate-200'
+                    }`}>
+                      <Clock className="w-2.5 h-2.5" />
+                      <span>{formatMatchTimer(remainingMatchMs)}</span>
+                    </div>
+                  )}
                   <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[9px] font-black">
                     <Flame className="w-2.5 h-2.5" />
                     <span>Drop: {shotsUntilDrop}</span>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setShowMobileMatchModal(true)}
-                    className="mt-1 text-[9px] font-bold text-indigo-400 hover:text-indigo-300 underline flex items-center gap-0.5 cursor-pointer"
+                    className="lg:hidden text-[9px] font-bold text-indigo-400 hover:text-indigo-300 underline flex items-center gap-0.5 cursor-pointer"
                     title="View live opponent board"
                   >
                     <Users className="w-3 h-3" /> Screen
@@ -1046,14 +1179,26 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
                   </div>
                 </div>
 
-                {/* Rules */}
-                <button
-                  onClick={() => setShowRules(true)}
-                  className="p-2 bg-slate-900/90 border border-slate-700 hover:border-slate-600 rounded-xl text-slate-400 hover:text-white transition-colors shrink-0 cursor-pointer"
-                  title="View Rules"
-                >
-                  <HelpCircle className="w-3.5 h-3.5" />
-                </button>
+                {/* Sound & Rules */}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    className="p-2 bg-slate-900/90 border border-slate-700 hover:border-slate-600 rounded-xl text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    aria-label={isMuted ? 'Unmute sound' : 'Mute sound'}
+                    title={isMuted ? 'Unmute sound' : 'Mute sound'}
+                  >
+                    {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-amber-400" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRules(true)}
+                    className="p-2 bg-slate-900/90 border border-slate-700 hover:border-slate-600 rounded-xl text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    title="View Rules"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -1076,6 +1221,27 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
               </div>
 
               <button
+                type="button"
+                onClick={handleToggleMute}
+                className="p-2 bg-slate-900/90 border border-slate-700 hover:border-slate-600 rounded-2xl text-slate-400 hover:text-white transition-colors shadow-lg shrink-0 cursor-pointer"
+                aria-label={isMuted ? 'Unmute sound' : 'Mute sound'}
+                title={isMuted ? 'Unmute sound' : 'Mute sound'}
+              >
+                {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReplay}
+                className="p-2 bg-slate-900/90 border border-slate-700 hover:border-rose-500/50 rounded-2xl text-slate-400 hover:text-rose-400 transition-colors shadow-lg shrink-0 cursor-pointer"
+                title="Restart Match"
+                aria-label="Restart Match"
+              >
+                <RefreshCcw className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowRules(true)}
                 className="p-2 bg-slate-900/90 border border-slate-700 hover:border-slate-600 rounded-2xl text-slate-400 hover:text-white transition-colors shadow-lg shrink-0 cursor-pointer"
                 title="View Rules"
@@ -1109,11 +1275,19 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
               isWin={win}
               isGameOver={gameOver}
               isLose={lose}
+              isDraw={isDraw}
+              isSpectator={spectatorMode}
+              endReason={isMultiplayer ? (remoteState?.endReason ?? null) : null}
               score={score}
+              opponentScore={isMultiplayer ? oppScore : undefined}
+              playerName={leftName}
+              opponentName={oppName}
               bestCombo={bestCombo}
               poppedCount={poppedCount}
               isMultiplayer={isMultiplayer}
               winnerName={winnerName}
+              isRematchRequestedByMe={isRematchRequestedByMe}
+              isRematchRequestedByOpponent={isRematchRequestedByOpponent}
               showRules={showRules}
               onCloseRules={() => setShowRules(false)}
               onReplay={handleReplay}
@@ -1126,12 +1300,12 @@ export const BubbleShooterGame: React.FC<BubbleShooterProps> = ({ mode, stake, o
         {isMultiplayer && (
           <div className="hidden lg:flex flex-col xl:flex-row items-center xl:items-start justify-center gap-3.5 xl:gap-5 flex-shrink-0 h-full max-h-[calc(100dvh-4.25rem)] py-1">
             {/* Live Opponent Board Preview */}
-            <div className="flex flex-col items-center flex-shrink-0 w-full max-w-[240px] xl:w-[220px]">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block text-center mb-1.5">
-                Live Opponent
+            <div className="flex flex-col items-center flex-shrink-0 w-full max-w-[240px] xl:w-[220px] max-h-full overflow-y-auto custom-scrollbar pr-1 gap-2">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block text-center">
+                {spectatorMode ? 'Other Players' : 'Live Opponent'}
               </span>
               {serverPlayers
-                .filter((p) => p.seat !== mySeat)
+                .filter((p) => p.seat !== (leftPlayer?.seat ?? watchedSeat))
                 .map((opp) => (
                   <OpponentMiniBoard key={opp.seat} player={opp} name={namesBySeat[opp.seat] ?? opp.name} />
                 ))}

@@ -1,15 +1,23 @@
 import React from 'react';
-import { Trophy, Shield, XCircle, RotateCcw, Sparkles, Flame, Zap, Award, LogOut, HelpCircle } from 'lucide-react';
+import { Trophy, Shield, XCircle, RotateCcw, Flame, Zap, Award, LogOut, HelpCircle, Loader2 } from 'lucide-react';
 
 interface BubbleShooterOverlaysProps {
   isWin: boolean;
   isGameOver: boolean;
   isLose: boolean;
+  isDraw?: boolean;
+  isSpectator?: boolean;
+  endReason?: string | null;
   score: number;
+  opponentScore?: number;
+  playerName?: string;
+  opponentName?: string;
   bestCombo: number;
   poppedCount: number;
   isMultiplayer?: boolean;
   winnerName?: string | null;
+  isRematchRequestedByMe?: boolean;
+  isRematchRequestedByOpponent?: boolean;
   showRules: boolean;
   onCloseRules: () => void;
   onReplay: () => void;
@@ -20,11 +28,19 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
   isWin,
   isGameOver,
   isLose,
+  isDraw = false,
+  isSpectator = false,
+  endReason,
   score,
+  opponentScore,
+  playerName = 'Player 1',
+  opponentName = 'Opponent',
   bestCombo,
   poppedCount,
   isMultiplayer = false,
   winnerName,
+  isRematchRequestedByMe = false,
+  isRematchRequestedByOpponent = false,
   showRules,
   onCloseRules,
   onReplay,
@@ -74,36 +90,72 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
 
           <button
             onClick={onCloseRules}
-            className="w-full py-3.5 bg-gradient-to-r from-indigo-500 via-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-xs uppercase rounded-xl shadow-[0_0_20px_rgba(99,102,241,0.35)] transform hover:scale-[1.02] active:scale-[0.98] transition-all tracking-wider"
+            className="w-full py-3.5 bg-gradient-to-r from-indigo-500 via-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-xs uppercase rounded-xl shadow-[0_0_20px_rgba(99,102,241,0.35)] transform hover:scale-[1.02] active:scale-[0.98] transition-all tracking-wider cursor-pointer"
           >
-            Start Slicing Bubbles
+            Start Popping Bubbles
           </button>
         </div>
       </div>
     );
   }
 
-  // ── 2. Victory / Defeat / Game Over Modal ──
-  const isFinished = isWin || isGameOver || isLose;
+  // ── 2. Victory / Draw / Defeat / Spectator Modal ──
+  const isFinished = isWin || isGameOver || isLose || isDraw;
   if (!isFinished) return null;
 
-  const title = isWin
-    ? 'VICTORY!'
-    : isGameOver
-      ? 'OUT OF SPACE!'
-      : 'GAME OVER';
+  const isPositiveTheme = isWin || (isSpectator && !isDraw && Boolean(winnerName));
+  const title = isDraw
+    ? 'MATCH DRAW'
+    : isSpectator && winnerName
+      ? `${winnerName} WINS!`
+      : isWin
+        ? 'VICTORY!'
+        : isGameOver
+          ? 'OUT OF SPACE!'
+          : 'DEFEAT';
 
-  const subtitle = isWin
-    ? 'Board Cleared!'
-    : winnerName
-      ? `Winner: ${winnerName}`
-      : 'Bubbles Hit The Bottom!';
+  let subtitle: string;
+  if (isDraw) {
+    if (endReason === 'agreement') subtitle = 'Draw Agreed';
+    else if (endReason === 'match-timeout') subtitle = 'Time Up — Tied Match';
+    else subtitle = 'Both Boards Eliminated!';
+  } else if (endReason === 'resign' || endReason === 'resignation') {
+    subtitle = isSpectator
+      ? `${winnerName ?? 'Winner'} Wins By Resignation`
+      : isWin
+        ? 'Opponent Resigned!'
+        : 'You Resigned';
+  } else if (endReason === 'match-timeout') {
+    subtitle = isSpectator
+      ? `Time's Up! Winner: ${winnerName ?? 'Leader'}`
+      : isWin
+        ? "Time's Up! Highest Score Wins!"
+        : `Time's Up! Winner: ${winnerName ?? opponentName}`;
+  } else if (endReason === 'board-cleared') {
+    subtitle = isSpectator
+      ? `${winnerName ?? 'Winner'} Cleared The Board!`
+      : isWin
+        ? 'Board Cleared!'
+        : `${winnerName ?? opponentName} Cleared The Board!`;
+  } else if (endReason === 'elimination') {
+    subtitle = isSpectator
+      ? `${winnerName ?? 'Winner'} Survived!`
+      : isWin
+        ? 'Opponent Overflowed!'
+        : 'Bubbles Hit The Bottom!';
+  } else {
+    subtitle = isWin
+      ? 'Board Cleared!'
+      : winnerName
+        ? `Winner: ${winnerName}`
+        : 'Bubbles Hit The Bottom!';
+  }
 
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-300 select-none">
       {/* Ambient background glow behind modal */}
       <div className={`pointer-events-none absolute w-96 h-96 rounded-full blur-3xl opacity-40 ${
-        isWin ? 'bg-emerald-500' : 'bg-rose-600'
+        isPositiveTheme ? 'bg-emerald-500' : isDraw ? 'bg-sky-500' : 'bg-rose-600'
       }`} />
 
       {/* Main Glassmorphic Modal */}
@@ -112,18 +164,22 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
         bg-slate-900/95 backdrop-blur-2xl
         border-2 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.9)]
         transform animate-in zoom-in-95 duration-200
-        ${isWin ? 'border-emerald-500/60 shadow-emerald-500/20' : 'border-rose-500/60 shadow-rose-500/20'}
+        ${isPositiveTheme ? 'border-emerald-500/60 shadow-emerald-500/20' : isDraw ? 'border-sky-500/60 shadow-sky-500/20' : 'border-rose-500/60 shadow-rose-500/20'}
       `}>
         {/* Floating Top Badge */}
         <div className={`
           w-16 h-16 rounded-2xl flex items-center justify-center border-2 mb-3 shadow-lg transform -translate-y-2
-          ${isWin
+          ${isPositiveTheme
             ? 'bg-gradient-to-tr from-emerald-500/30 to-emerald-400/10 border-emerald-500/70 shadow-emerald-500/30 animate-bounce'
-            : 'bg-gradient-to-tr from-rose-500/30 to-rose-400/10 border-rose-500/70 shadow-rose-500/30'
+            : isDraw
+              ? 'bg-gradient-to-tr from-sky-500/30 to-sky-400/10 border-sky-500/70 shadow-sky-500/30'
+              : 'bg-gradient-to-tr from-rose-500/30 to-rose-400/10 border-rose-500/70 shadow-rose-500/30'
           }
         `}>
-          {isWin ? (
+          {isPositiveTheme ? (
             <Trophy className="w-9 h-9 text-emerald-400" />
+          ) : isDraw ? (
+            <Shield className="w-9 h-9 text-sky-400" />
           ) : (
             <XCircle className="w-9 h-9 text-rose-400" />
           )}
@@ -132,7 +188,7 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
         {/* Outcome Header */}
         <h2 className={`
           text-2xl sm:text-3xl font-black tracking-wider uppercase text-center
-          ${isWin ? 'text-emerald-400 drop-shadow-[0_0_15px_rgba(16,185,129,0.5)]' : 'text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]'}
+          ${isPositiveTheme ? 'text-emerald-400 drop-shadow-[0_0_15px_rgba(16,185,129,0.5)]' : isDraw ? 'text-sky-400' : 'text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]'}
         `}>
           {title}
         </h2>
@@ -142,21 +198,48 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
 
         {/* Bento Stat Grid */}
         <div className="grid grid-cols-2 gap-2.5 w-full mb-4">
-          {/* Final Score */}
-          <div className="col-span-2 p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl flex items-center justify-between shadow-inner">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center border border-amber-500/40 text-amber-400">
-                <Award className="w-4 h-4" />
+          {isMultiplayer && opponentScore !== undefined ? (
+            <>
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <Award className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">
+                    {isSpectator ? playerName : 'Your Score'}
+                  </span>
+                </div>
+                <span className="text-xl font-black font-mono text-white">
+                  {score.toLocaleString()}
+                </span>
               </div>
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Final Score</p>
-                <p className="text-xs text-amber-400/80 font-semibold">Total Points</p>
+
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <Award className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">
+                    {opponentName}
+                  </span>
+                </div>
+                <span className="text-xl font-black font-mono text-amber-400">
+                  {opponentScore.toLocaleString()}
+                </span>
               </div>
+            </>
+          ) : (
+            <div className="col-span-2 p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl flex items-center justify-between shadow-inner">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center border border-amber-500/40 text-amber-400">
+                  <Award className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Final Score</p>
+                  <p className="text-xs text-amber-400/80 font-semibold">Total Points</p>
+                </div>
+              </div>
+              <span className="text-2xl font-black font-mono text-white tracking-tight">
+                {score.toLocaleString()}
+              </span>
             </div>
-            <span className="text-2xl font-black font-mono text-white tracking-tight">
-              {score.toLocaleString()}
-            </span>
-          </div>
+          )}
 
           {/* Best Combo */}
           <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-2xl flex flex-col justify-between">
@@ -181,25 +264,38 @@ export const BubbleShooterOverlays: React.FC<BubbleShooterOverlaysProps> = ({
           </div>
         </div>
 
-        {/* Practice Reward Badge */}
-        {isWin && !isMultiplayer && (
-          <div className="w-full py-2.5 px-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl font-bold text-xs text-emerald-400 mb-4 flex items-center justify-center gap-2 shadow-sm">
-            <Sparkles className="w-4 h-4 animate-pulse" />
-            <span>+50 Coins Practice Reward Claimed!</span>
-          </div>
-        )}
-
         {/* Action Buttons */}
         <div className="flex flex-col gap-2.5 w-full">
-          <button
-            onClick={onReplay}
-            className="w-full py-3.5 bg-gradient-to-r from-emerald-500 via-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs rounded-xl shadow-[0_0_20px_rgba(16,185,129,0.35)] transform hover:scale-[1.02] active:scale-[0.98] transition-all tracking-wider uppercase flex items-center justify-center gap-2"
-          >
-            <RotateCcw className="w-4 h-4" /> {isMultiplayer ? 'Rematch' : 'Play Again'}
-          </button>
+          {!isSpectator && (
+            <button
+              onClick={onReplay}
+              disabled={isMultiplayer && isRematchRequestedByMe}
+              className={`w-full py-3.5 font-black text-xs rounded-xl shadow-lg transform transition-all tracking-wider uppercase flex items-center justify-center gap-2 cursor-pointer ${
+                isMultiplayer && isRematchRequestedByMe
+                  ? 'bg-slate-800 text-slate-400 cursor-not-allowed border border-slate-700'
+                  : isMultiplayer && isRematchRequestedByOpponent
+                    ? 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-amber-500/30 hover:scale-[1.02] active:scale-[0.98]'
+                    : 'bg-gradient-to-r from-emerald-500 via-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 shadow-[0_0_20px_rgba(16,185,129,0.35)] hover:scale-[1.02] active:scale-[0.98]'
+              }`}
+            >
+              {isMultiplayer && isRematchRequestedByMe ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> Rematch Requested...
+                </>
+              ) : isMultiplayer && isRematchRequestedByOpponent ? (
+                <>
+                  <RotateCcw className="w-4 h-4 animate-spin" /> Accept Rematch!
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="w-4 h-4" /> {isMultiplayer ? 'Request Rematch' : 'Play Again'}
+                </>
+              )}
+            </button>
+          )}
           <button
             onClick={onExit}
-            className="w-full py-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white font-bold text-xs rounded-xl border border-slate-700/80 transition-colors uppercase tracking-wider flex items-center justify-center gap-2"
+            className="w-full py-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white font-bold text-xs rounded-xl border border-slate-700/80 transition-colors uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" /> Exit to Lobby
           </button>

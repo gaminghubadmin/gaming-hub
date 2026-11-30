@@ -157,4 +157,18 @@ describe('Bubble Shooter component multiplayer controls', () => {
     expect(store.send).not.toHaveBeenCalled();
     expect(renderer.drawShooter.mock.lastCall![8]).toBe(true);
   });
+
+  it('renders seat 0 board for spectators without allowing shots or aim guide', () => {
+    const game = setup('multiplayer', 0);
+    store.state.isSpectator = true;
+    store.state.mySeat = null;
+    game.receive();
+    renderer.drawBubble.mockClear();
+    renderer.drawAimGuide.mockClear();
+    game.tick();
+    expect(renderer.drawBubble).toHaveBeenCalled();
+    expect(renderer.drawAimGuide).not.toHaveBeenCalled();
+    game.board().onClick({ clientX: 192, clientY: 0 });
+    expect(store.send).not.toHaveBeenCalled();
+  });
 });

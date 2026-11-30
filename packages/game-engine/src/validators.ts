@@ -252,12 +252,16 @@ export class BubbleShooterValidator implements GameValidator {
 
     if (action.type === "shoot") {
       const angle = action.angle as number;
-      if (angle !== undefined && (angle < 0 || angle > 180 || isNaN(angle))) {
-        return {
-          valid: false,
-          reason: "Invalid shot angle (must be 0-180)",
-          penalty: "physics_manipulation",
-        };
+      if (angle !== undefined) {
+        const validRadians = Number.isFinite(angle) && angle > -Math.PI && angle < 0 && Math.sin(angle) < -0.01;
+        const validLegacyDegrees = Number.isFinite(angle) && angle >= 0 && angle <= 180;
+        if (!validRadians && !validLegacyDegrees) {
+          return {
+            valid: false,
+            reason: "Invalid shot angle (must aim upward in radians or 0-180 degrees)",
+            penalty: "physics_manipulation",
+          };
+        }
       }
 
       if (!this.validateShootAction(bubbleState, action, timestamp)) {

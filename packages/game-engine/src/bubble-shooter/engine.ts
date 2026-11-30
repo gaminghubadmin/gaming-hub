@@ -1,4 +1,4 @@
-import { MultiplayerGameEngine } from "../base/MultiplayerGameEngine";
+import { MultiplayerGameEngine, type PlayerAction } from "../base/MultiplayerGameEngine";
 import type { EngineActionResult, EngineEvent, EnginePlayer, RandomSource } from "../types";
 import { BUBBLE_SHOOTER_GEOMETRY, bubbleGridX as getGridX, bubbleGridY as getGridY, traceBubbleShot } from "./geometry";
 import type {
@@ -46,7 +46,7 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
   readonly gameId = "bubble-shooter" as const;
 
   constructor(players: EnginePlayer[], rng?: RandomSource, options?: BubbleShooterEngineOptions) {
-    const matchTimer = options?.matchTimer ?? { matchDurationMs: 300000, warningThresholdMs: 30000 };
+    const matchTimer = options?.matchTimer ?? { matchDurationMs: 180000, warningThresholdMs: 30000 };
     super(players, rng, {
       // This is a simultaneous score race, not a turn-based game.
       turnTimer: undefined,
@@ -130,6 +130,25 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
     };
   }
 
+  protected override applyBaseAction(
+    action: PlayerAction,
+    seat: number,
+    state: BubbleShooterServerState,
+  ): EngineActionResult<BubbleShooterServerState> | null {
+    const res = super.applyBaseAction(action, seat, state);
+    if (!res) return null;
+    if (action.type === "resign") {
+      res.state.result = res.winnerSeats.length > 0 ? "win" : "draw";
+      for (const p of res.state.players) {
+        if (p.seat === seat) p.status = "eliminated";
+        else if (res.winnerSeats.includes(p.seat)) p.status = "won";
+      }
+    } else if (action.type === "draw-accept") {
+      res.state.result = "draw";
+    }
+    return res;
+  }
+
   private applyShot(
     state: BubbleShooterServerState,
     seat: number,
@@ -201,6 +220,53 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
 
     player.score = (player.score || 0) + points;
     player.shotsFired += 1;
+
+    // Check board-clear victory BEFORE dropping a new ceiling row so clearing the
+    // final bubble on an even shot (shotsFired === SHOTS_PER_DROP) still wins.
+    if (player.grid.length === 0) {
+      result = "win";
+      player.nextBubble = player.queuedBubble;
+      player.queuedBubble = this.rollNextBubble(player.grid);
+      const winShot: BubbleShooterLastShot = {
+        sequence: state.turnCount + 1,
+        angle,
+        row,
+        col,
+        color: matchColor,
+        type: fired.type,
+        result,
+        matchedCount,
+        droppedCount,
+        points,
+      };
+      player.lastShot = winShot;
+      player.status = "won";
+      next.finished = true;
+      next.gameOver = true;
+      next.endReason = "board-cleared";
+      next.winnerSeats = [seat];
+      next.result = "win";
+      next.currentSeat = seat;
+      next.turnCount += 1;
+      next.turnStartedAtMs = null;
+      next.matchStartedAtMs = null;
+      events.push({
+        type: "shoot",
+        seat,
+        angle,
+        row,
+        col,
+        color: matchColor,
+        bubbleType: fired.type,
+        result,
+        matchedCount,
+        droppedCount,
+        points,
+      });
+      events.push({ type: "win", seat });
+      return { ok: true, state: next, events, finished: true, winnerSeats: [seat] };
+    }
+
     if (player.shotsFired >= SHOTS_PER_DROP) {
       player.shotsFired = 0;
       player.topOffset = this.addNewRow(player.grid, player.topOffset);
@@ -253,17 +319,6 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
       points,
     });
 
-    if (player.grid.length === 0) {
-      player.status = "won";
-      next.finished = true;
-      next.winnerSeats = [seat];
-      next.result = "win";
-      next.currentSeat = seat;
-      next.turnCount += 1;
-      events.push({ type: "win", seat });
-      return { ok: true, state: next, events, finished: true, winnerSeats: [seat] };
-    }
-
     if (this.isOverflow(player.grid, player.topOffset)) {
       player.status = "eliminated";
       result = "eliminated";
@@ -279,16 +334,24 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
       const survivor = remaining[0]!;
       survivor.status = "won";
       next.finished = true;
+      next.gameOver = true;
+      next.endReason = "elimination";
       next.winnerSeats = [survivor.seat];
       next.result = "win";
+      next.turnStartedAtMs = null;
+      next.matchStartedAtMs = null;
       events.push({ type: "win", seat: survivor.seat });
       return { ok: true, state: next, events, finished: true, winnerSeats: [survivor.seat] };
     }
 
     if (remaining.length === 0) {
       next.finished = true;
+      next.gameOver = true;
+      next.endReason = "elimination";
       next.result = "draw";
       next.winnerSeats = [];
+      next.turnStartedAtMs = null;
+      next.matchStartedAtMs = null;
       events.push({ type: "draw" });
       return { ok: true, state: next, events, finished: true, winnerSeats: [] };
     }
@@ -301,11 +364,14 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
     next.finished = true;
     next.gameOver = true;
     next.endReason = "match-timeout";
+    next.turnStartedAtMs = null;
+    next.matchStartedAtMs = null;
 
-    const sorted = [...next.players].sort((a, b) => b.score - a.score);
-    if (sorted.length > 0 && sorted[0].score > (sorted[1]?.score ?? -1)) {
-      const winnerSeat = sorted[0].seat;
-      sorted[0].status = "won";
+    const topSeats = this.resolveTimeoutWinner(next);
+    if (topSeats.length === 1) {
+      const winnerSeat = topSeats[0]!;
+      const winner = next.players.find((p) => p.seat === winnerSeat);
+      if (winner) winner.status = "won";
       next.winnerSeats = [winnerSeat];
       next.result = "win";
       return {
@@ -499,8 +565,11 @@ export class BubbleShooterEngine extends MultiplayerGameEngine<
   protected override resolveTimeoutWinner(state: BubbleShooterServerState): number[] {
     if (!state.players || state.players.length === 0) return [state.currentSeat];
 
+    const contenders = state.players.filter((p) => p.status !== "eliminated");
+    const pool = contenders.length > 0 ? contenders : state.players;
+
     type PlayerScore = { seat: number; score: number; bubbleCount: number };
-    const ranks: PlayerScore[] = state.players.map((p) => ({
+    const ranks: PlayerScore[] = pool.map((p) => ({
       seat: p.seat,
       score: p.score,
       bubbleCount: p.grid.length,
