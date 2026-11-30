@@ -93,6 +93,7 @@ async function main(): Promise<void> {
   io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents>(undefined as any, {
     cors: { origin: getSocketCorsOrigin(env.CORS_ORIGIN), credentials: true },
     transports: ["websocket", "polling"],
+    perMessageDeflate: false,
     maxHttpBufferSize: 128 * 1024,
   });
 

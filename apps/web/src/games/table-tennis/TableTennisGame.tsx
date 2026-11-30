@@ -82,6 +82,18 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   const [ballSpeed, setBallSpeed] = useState(5.0);
   const remoteTimelineRef = useRef(new TableTennisTimeline());
   const matchStartedAtMsRef = useRef<number | null>(null);
+  const ctxCacheRef = useRef<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>({ canvas: null, ctx: null });
+  const hudCacheRef = useRef({
+    p1Score: 0,
+    p2Score: 0,
+    p1Sets: 0,
+    p2Sets: 0,
+    rallyCount: 0,
+    ballSpeedTenths: 50,
+    remainingTime: 180,
+    server: 1 as 1 | 2,
+    gameState: 'serving' as GameState,
+  });
 
   const stateRef = useRef({
     gameState: 'serving' as GameState,
@@ -220,25 +232,28 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
           p2Ref.current.y = p2TargetYRef.current = p2State.paddleY;
           p1Ref.current.vy = p2Ref.current.vy = 0;
         }
+        const hud = hudCacheRef.current;
         if (p1State && p2State) {
-          setP1Score(p1State.score);
-          setP2Score(p2State.score);
-          setP1Sets(p1State.setsWon);
-          setP2Sets(p2State.setsWon);
+          if (p1State.score !== hud.p1Score) { hud.p1Score = p1State.score; setP1Score(p1State.score); }
+          if (p2State.score !== hud.p2Score) { hud.p2Score = p2State.score; setP2Score(p2State.score); }
+          if (p1State.setsWon !== hud.p1Sets) { hud.p1Sets = p1State.setsWon; setP1Sets(p1State.setsWon); }
+          if (p2State.setsWon !== hud.p2Sets) { hud.p2Sets = p2State.setsWon; setP2Sets(p2State.setsWon); }
           stateRef.current.p1Score = p1State.score;
           stateRef.current.p2Score = p2State.score;
         }
 
         if (typeof state.rallyCount === 'number') {
           rallyCountRef.current = state.rallyCount;
-          setRallyCount(state.rallyCount);
+          if (state.rallyCount !== hud.rallyCount) { hud.rallyCount = state.rallyCount; setRallyCount(state.rallyCount); }
         }
         if (typeof state.ball?.speed === 'number') {
-          setBallSpeed(state.ball.speed);
+          const tenths = Math.round(state.ball.speed * 10);
+          if (tenths !== hud.ballSpeedTenths) { hud.ballSpeedTenths = tenths; setBallSpeed(state.ball.speed); }
         }
 
         remoteTimelineRef.current.receive(state, performance.now());
-        setRemainingTime(remoteTimelineRef.current.secondsRemaining(performance.now()));
+        const nextRemaining = remoteTimelineRef.current.secondsRemaining(performance.now());
+        if (nextRemaining !== hud.remainingTime) { hud.remainingTime = nextRemaining; setRemainingTime(nextRemaining); }
         if (!state.ball?.inPlay || state.paused || state.finished) {
           ballRef.current.inPlay = false;
           trailRef.current = [];
@@ -250,21 +265,18 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
           }
         }
 
-        setCurrentServer(state.servingSeat === 0 ? 1 : 2);
-        stateRef.current.server = state.servingSeat === 0 ? 1 : 2;
+        const nextServer: 1 | 2 = state.servingSeat === 0 ? 1 : 2;
+        if (nextServer !== hud.server) { hud.server = nextServer; setCurrentServer(nextServer); }
+        stateRef.current.server = nextServer;
 
-        if (state.phase === 'waiting') {
-          setGameState('waiting');
-          stateRef.current.gameState = 'waiting';
-        } else if (state.phase === 'serve' && state.waitingForServe) {
-          setGameState('serving');
-          stateRef.current.gameState = 'serving';
-        } else if (state.phase === 'rally') {
-          setGameState('playing');
-          stateRef.current.gameState = 'playing';
-        } else if (state.phase === 'finished' || state.finished) {
-          setGameState('gameover');
-          stateRef.current.gameState = 'gameover';
+        let nextGameState: GameState | null = null;
+        if (state.phase === 'waiting') nextGameState = 'waiting';
+        else if (state.phase === 'serve' && state.waitingForServe) nextGameState = 'serving';
+        else if (state.phase === 'rally') nextGameState = 'playing';
+        else if (state.phase === 'finished' || state.finished) nextGameState = 'gameover';
+        if (nextGameState) {
+          stateRef.current.gameState = nextGameState;
+          if (nextGameState !== hud.gameState) { hud.gameState = nextGameState; setGameState(nextGameState); }
         }
 
         if (state.matchStartedAtMs) {
@@ -491,7 +503,13 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   useGameLoop((dt) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    if (ctxCacheRef.current.canvas !== canvas) {
+      ctxCacheRef.current = {
+        canvas,
+        ctx: canvas.getContext('2d', { alpha: false, desynchronized: true }) ?? canvas.getContext('2d'),
+      };
+    }
+    const ctx = ctxCacheRef.current.ctx;
     if (!ctx) return;
 
     const state = stateRef.current;

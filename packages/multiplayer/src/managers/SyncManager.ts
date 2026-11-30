@@ -116,6 +116,14 @@ export class SyncManager {
     const state = (engine.serializeForSync?.(includesShot) ?? engine.serialize()) as any;
     const sequenceNumber = this.getNextSequenceNumber(room.id);
     
+    const isRealtimeTick =
+      ["table-tennis", "snake-vs-worms", "fruit-ninja"].includes(room.config.gameId) &&
+      events.length === 0;
+    const checksum =
+      isRealtimeTick && sequenceNumber % 20 !== 0
+        ? `s${sequenceNumber.toString(16)}`
+        : this.calculateChecksum(state, room.config.gameId);
+
     const packet: StateSyncPacket = {
       roomId: room.id,
       matchId: room.match.matchId,
@@ -132,7 +140,7 @@ export class SyncManager {
         return event;
       }),
       timestamp: Date.now(),
-      checksum: this.calculateChecksum(state, room.config.gameId),
+      checksum,
       sequenceNumber,
     };
     

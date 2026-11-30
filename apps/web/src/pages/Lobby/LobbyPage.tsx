@@ -42,6 +42,7 @@ import { useMe } from "../../services/api/useMe";
 import { usePublicProfile } from "../../services/api/usePublicProfile";
 import { InviteFriendsDialog } from "../../components/RoomInvitations/InviteFriendsDialog";
 import { RoomChat } from "./RoomChat";
+import { prefetchGame } from "../../games/prefetchGame";
 
 const SEAT_COLORS = [
   { ring: "border-rose-500", text: "text-rose-400", bg: "bg-rose-500", glow: "shadow-rose-500/20", badge: "bg-rose-500/20 text-rose-300" },
@@ -238,6 +239,7 @@ export const LobbyPage: React.FC = () => {
   const canFundRoom = !!serverConfig && serverConfig.onlineEnabled !== false && stakeTiers.includes(stake);
   useEffect(() => {
     if (!slug || !GAME_BY_ID.has(slug as GameId)) return;
+    prefetchGame(slug);
     let active = true;
     setGameConfig(null);
     setConfigError(false);

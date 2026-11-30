@@ -159,3 +159,26 @@ it('sends the Carrom trajectory once without changing history or pocket-event me
   expect(events).toEqual(original);
   expect(JSON.stringify(packet).length).toBeLessThan(JSON.stringify({ ...packet, events: original }).length);
 });
+
+it('decouples Fruit Ninja idle broadcasts to every 2nd tick while sending events immediately', async () => {
+  Framework.resetInstance();
+  const framework = createTestFramework({ enableReplay: false });
+  const room = createMatchRoom('fruit-ninja', [makePlayer('a', 0), makePlayer('b', 1)]);
+  const broadcast = vi.spyOn(framework.syncManager, 'broadcastGameState').mockResolvedValue();
+  const tickSpy = vi.spyOn(room.match!.engine as any, 'tick');
+  const manager = framework.matchManager as unknown as { runPhysicsTick(room: RoomRuntime): Promise<void> };
+  try {
+    tickSpy.mockReturnValue({ ok: true, state: { finished: false }, events: [] });
+    await manager.runPhysicsTick(room);
+    await manager.runPhysicsTick(room);
+    await manager.runPhysicsTick(room);
+    await manager.runPhysicsTick(room);
+    expect(broadcast).toHaveBeenCalledTimes(2);
+
+    tickSpy.mockReturnValue({ ok: true, state: { finished: false }, events: [{ type: 'fruit-sliced' }] });
+    await manager.runPhysicsTick(room);
+    expect(broadcast).toHaveBeenCalledTimes(3);
+  } finally {
+    await framework.shutdown();
+  }
+});

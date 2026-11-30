@@ -27,7 +27,7 @@ export default class TableTennisMultiplayerDriver {
   private inFlightMoves = new Set<number>();
   private readonly maxInFlightMoves = 8;
   private unsubscribe: (() => void) | null = null;
-  private physicsInterval: ReturnType<typeof setInterval> | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private onStateUpdate: ((state: TableTennisRemoteState, restoreInput: boolean) => void) | null = null;
   private onServeNeeded: (() => void) | null = null;
   private onPointScored: ((winnerSeat: number, reason: string) => void) | null = null;
@@ -71,22 +71,29 @@ export default class TableTennisMultiplayerDriver {
       }
     });
     
-    this.physicsInterval = setInterval(() => {
-      if (this.pendingPaddleMove && !this.destroyed && this.inFlightMoves.size < this.maxInFlightMoves) {
-        const now = Date.now();
-        if (now - this.lastPaddleSent >= this.paddleSendInterval && this.inFlightMoves.size < this.maxInFlightMoves) {
-          const move = this.pendingPaddleMove;
-          this.pendingPaddleMove = null;
-          this.sendPaddleMoveImmediate(move.y, move.velocity);
-          this.lastPaddleSent = now;
-        }
-      }
-    }, 10);
-    
     const current = useMultiplayerStore.getState();
     if ((!this.matchId || current.matchId === this.matchId) && (!this.roomId || current.room?.id === this.roomId)) {
       this.applyState(current.gameState as unknown as TableTennisRemoteState | null, [], current.winner);
     }
+  }
+
+  private schedulePendingFlush(): void {
+    if (this.destroyed || !this.pendingPaddleMove || this.flushTimer || this.inFlightMoves.size >= this.maxInFlightMoves) return;
+    const elapsed = Date.now() - this.lastPaddleSent;
+    const delay = Math.max(0, this.paddleSendInterval - elapsed);
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      if (this.destroyed || !this.pendingPaddleMove || this.inFlightMoves.size >= this.maxInFlightMoves) return;
+      const now = Date.now();
+      if (now - this.lastPaddleSent < this.paddleSendInterval) {
+        this.schedulePendingFlush();
+        return;
+      }
+      const move = this.pendingPaddleMove;
+      this.pendingPaddleMove = null;
+      this.sendPaddleMoveImmediate(move.y, move.velocity);
+      this.lastPaddleSent = now;
+    }, delay);
   }
   
   stop(): void {
@@ -96,9 +103,9 @@ export default class TableTennisMultiplayerDriver {
     this.pendingPaddleMove = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
-    if (this.physicsInterval) {
-      clearInterval(this.physicsInterval);
-      this.physicsInterval = null;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
     }
   }
   
@@ -177,6 +184,8 @@ export default class TableTennisMultiplayerDriver {
       this.pendingPaddleMove = null;
       this.sendPaddleMoveImmediate(y, velocity);
       this.lastPaddleSent = now;
+    } else {
+      this.schedulePendingFlush();
     }
   }
 
@@ -191,7 +200,10 @@ export default class TableTennisMultiplayerDriver {
       type: "paddle-move",
       y,
       velocity,
-    }).then(result => { if (!result.ok) retry(); }).catch(retry).finally(() => { this.inFlightMoves.delete(request); });
+    }).then(result => { if (!result.ok) retry(); }).catch(retry).finally(() => {
+      this.inFlightMoves.delete(request);
+      this.schedulePendingFlush();
+    });
   }
   
   sendServe(angle: number = 0, power: number = 5.25): void {

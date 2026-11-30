@@ -8,6 +8,52 @@ export interface Point2D {
 
 export class SnakeVsWorms3DRenderer {
   private static floorLayer = new StaticCanvasLayer();
+  private static foodSprites = new Map<string, HTMLCanvasElement>();
+
+  private static getFoodSprite(type: 'normal' | 'golden' | 'boost'): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    const cached = this.foodSprites.get(type);
+    if (cached) return cached;
+    const cfg = SNAKE_WORMS_VISUAL_CONFIG.food[type] || SNAKE_WORMS_VISUAL_CONFIG.food.normal;
+    const r = Math.max(8, cfg.radius * 2);
+    const size = Math.ceil(r * 3.2);
+    const cx = size / 2;
+    const cy = size / 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const sctx = canvas.getContext('2d');
+    if (!sctx) return null;
+
+    // 1. Soft Floor Shadow
+    sctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    sctx.beginPath();
+    sctx.ellipse(cx + 2, cy + r * 0.6, r * 0.9, r * 0.45, 0, 0, Math.PI * 2);
+    sctx.fill();
+
+    // 2. 3D Volumetric Spherical Gradient (pre-rendered once per orb type)
+    const lx = cx - r * 0.35;
+    const ly = cy - r * 0.35;
+    const grad = sctx.createRadialGradient(lx, ly, 1, cx, cy, r);
+    grad.addColorStop(0, cfg.highlight);
+    grad.addColorStop(0.3, cfg.glow);
+    grad.addColorStop(0.75, cfg.base);
+    grad.addColorStop(1, cfg.rim);
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(cx, cy, r, 0, Math.PI * 2);
+    sctx.fill();
+
+    // 3. Specular Glint Dot
+    sctx.fillStyle = '#ffffff';
+    sctx.beginPath();
+    sctx.arc(lx, ly, r * 0.28, 0, Math.PI * 2);
+    sctx.fill();
+
+    this.foodSprites.set(type, canvas);
+    return canvas;
+  }
+
   /**
    * Renders the 3D Arena Floor with Grid and Beveled Neon Danger Perimeter.
    */
@@ -23,13 +69,14 @@ export class SnakeVsWorms3DRenderer {
 
     this.floorLayer.draw(ctx, w, h, 'floor', layer => this.drawFloor(layer, w, h));
 
+    // Layered strokes replace expensive per-frame shadowBlur over the 2000x2000 arena.
     const borderPulse = 0.55 + Math.sin(animTime * 4) * 0.35;
+    ctx.strokeStyle = `rgba(239, 68, 68, ${borderPulse * 0.28})`;
+    ctx.lineWidth = 22;
+    ctx.strokeRect(0, 0, w, h);
     ctx.strokeStyle = `rgba(239, 68, 68, ${borderPulse})`;
     ctx.lineWidth = 10;
-    ctx.shadowColor = '#ef4444';
-    ctx.shadowBlur = 18;
     ctx.strokeRect(0, 0, w, h);
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(245, 158, 11, 0.4)';
     ctx.lineWidth = 2;
     ctx.setLineDash([12, 12]);
@@ -86,31 +133,16 @@ export class SnakeVsWorms3DRenderer {
     const pulse = Math.sin(animTime * 5 + x * 0.04 + y * 0.04) * 1.5;
     const r = Math.max(3, cfg.radius + pulse);
 
-    // 1. Soft Floor Shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(x + 2, y + r * 0.6, r * 0.9, r * 0.45, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 2. 3D Volumetric Spherical Gradient (315° Studio Light)
-    const lx = x - r * 0.35;
-    const ly = y - r * 0.35;
-    const grad = ctx.createRadialGradient(lx, ly, 1, x, y, r);
-    grad.addColorStop(0, cfg.highlight);
-    grad.addColorStop(0.3, cfg.glow);
-    grad.addColorStop(0.75, cfg.base);
-    grad.addColorStop(1, cfg.rim);
-
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 3. Specular Glint Dot
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(lx, ly, r * 0.28, 0, Math.PI * 2);
-    ctx.fill();
+    const sprite = this.getFoodSprite(type);
+    if (sprite) {
+      const drawSize = r * 3.2;
+      ctx.drawImage(sprite, x - drawSize / 2, y - drawSize / 2, drawSize, drawSize);
+    } else {
+      ctx.fillStyle = cfg.base;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Special spark for Golden food
     if (type === 'golden' && Math.sin(animTime * 8 + x) > 0.4) {

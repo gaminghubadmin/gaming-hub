@@ -60,6 +60,11 @@ const DIR_ANGLES: Record<SnakeWormDirection, number> = {
 
 export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onBack }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxCacheRef = useRef<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>({ canvas: null, ctx: null });
+  const boostEnergyRef = useRef(100);
+  const boostBarRef = useRef<HTMLDivElement | null>(null);
+  const boostTextRef = useRef<HTMLSpanElement | null>(null);
+  const hudCacheRef = useRef({ score: 0, length: 15, kills: 0, boost: 100, timeLeft: 180 });
   const [length, setLength] = useState(15);
   const [kills, setKills] = useState(0);
   const [score, setScore] = useState(0);
@@ -177,7 +182,11 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
     setLength(15);
     setKills(0);
     setScore(0);
+    boostEnergyRef.current = 100;
+    hudCacheRef.current = { score: 0, length: 15, kills: 0, boost: 100, timeLeft: 180 };
     setBoostEnergy(100);
+    if (boostBarRef.current) boostBarRef.current.style.width = '100%';
+    if (boostTextRef.current) boostTextRef.current.textContent = '100%';
     setGameOver(false);
     setIsWin(false);
   }, [mode]);
@@ -206,10 +215,25 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         const first = multiplayerStateRef.current === null;
         multiplayerStateRef.current = state;
         const me = state.players.find(p => p.seat === mySeat);
-        setScore(me?.score ?? 0); setLength(me?.body.length ?? 0); setKills(me?.kills ?? 0); setBoostEnergy(me?.boostEnergy ?? 0);
+        const nextScore = me?.score ?? 0;
+        const nextLength = me?.body.length ?? 0;
+        const nextKills = me?.kills ?? 0;
+        const nextBoost = Math.round(me?.boostEnergy ?? 0);
+        const hud = hudCacheRef.current;
+        if (nextScore !== hud.score) { hud.score = nextScore; setScore(nextScore); }
+        if (nextLength !== hud.length) { hud.length = nextLength; setLength(nextLength); }
+        if (nextKills !== hud.kills) { hud.kills = nextKills; setKills(nextKills); }
+        if (nextBoost !== hud.boost) {
+          hud.boost = nextBoost;
+          boostEnergyRef.current = nextBoost;
+          if (boostBarRef.current) boostBarRef.current.style.width = `${nextBoost}%`;
+          if (boostTextRef.current) boostTextRef.current.textContent = `${nextBoost}%`;
+          else setBoostEnergy(nextBoost);
+        }
         const remaining = state.matchRemainingMs ?? 180000;
         matchClockRef.current = { deadline: Date.now() + remaining, pausedRemaining: state.paused ? remaining : null };
-        setTimeLeft(Math.ceil(remaining / 1000));
+        const nextTime = Math.ceil(remaining / 1000);
+        if (nextTime !== hud.timeLeft) { hud.timeLeft = nextTime; setTimeLeft(nextTime); }
         if (first) {
           const head = (me ?? state.players[0])?.body[0];
           if (head) gameStateRef.current.camera = { x: head.x - CANVAS_WIDTH / 2, y: head.y - CANVAS_HEIGHT / 2 };
@@ -243,7 +267,11 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
     if (mode !== 'multiplayer' || gameOver) return;
     const timer = setInterval(() => {
       const remaining = matchClockRef.current.pausedRemaining ?? Math.max(0, matchClockRef.current.deadline - Date.now());
-      setTimeLeft(Math.ceil(remaining / 1000));
+      const nextTime = Math.ceil(remaining / 1000);
+      if (nextTime !== hudCacheRef.current.timeLeft) {
+        hudCacheRef.current.timeLeft = nextTime;
+        setTimeLeft(nextTime);
+      }
     }, 250);
     return () => clearInterval(timer);
   }, [mode, gameOver]);
@@ -333,7 +361,13 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
   useGameLoop((dt) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    if (ctxCacheRef.current.canvas !== canvas) {
+      ctxCacheRef.current = {
+        canvas,
+        ctx: canvas.getContext('2d', { alpha: false, desynchronized: true }) ?? canvas.getContext('2d'),
+      };
+    }
+    const ctx = ctxCacheRef.current.ctx;
     if (!ctx) return;
 
     animTimeRef.current += dt;
@@ -513,14 +547,20 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
       player.angle += angleDiff * Math.min(1, 10 * dt);
 
-      // Boost mechanics
-      player.isBoosting = inputRef.current.isBoosting && boostEnergy > 5;
+      // Boost mechanics — update DOM via refs at 60 FPS to avoid per-frame React re-renders.
+      player.isBoosting = inputRef.current.isBoosting && boostEnergyRef.current > 5;
       if (player.isBoosting) {
-        setBoostEnergy((e) => Math.max(0, e - dt * 25));
+        boostEnergyRef.current = Math.max(0, boostEnergyRef.current - dt * 25);
         player.speed = BASE_SPEED * 1.75;
       } else {
-        setBoostEnergy((e) => Math.min(100, e + dt * 10));
+        boostEnergyRef.current = Math.min(100, boostEnergyRef.current + dt * 10);
         player.speed = BASE_SPEED;
+      }
+      const roundedBoost = Math.round(boostEnergyRef.current);
+      if (roundedBoost !== hudCacheRef.current.boost) {
+        hudCacheRef.current.boost = roundedBoost;
+        if (boostBarRef.current) boostBarRef.current.style.width = `${boostEnergyRef.current}%`;
+        if (boostTextRef.current) boostTextRef.current.textContent = `${roundedBoost}%`;
       }
     }
 
@@ -600,30 +640,39 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         curr.y = prev.y - Math.sin(angle) * SEG_DISTANCE;
       }
 
-      // Food Collection
-      state.orbs = state.orbs.filter((orb) => {
-        const dist = Math.hypot(snake.head.x - orb.x, snake.head.y - orb.y);
-        if (dist < 22) {
+      // Food Collection (in-place swap-remove + squared distance avoids per-frame allocations & sqrt)
+      const orbs = state.orbs;
+      for (let oi = orbs.length - 1; oi >= 0; oi--) {
+        const orb = orbs[oi]!;
+        const dx = snake.head.x - orb.x;
+        const dy = snake.head.y - orb.y;
+        if (dx * dx + dy * dy < 484) {
           snake.lengthFloat += orb.value * 0.35;
           if (snake.isPlayer) {
             setScore((s) => s + orb.value * 10);
-            setLength(Math.floor(snake.lengthFloat));
+            const nextLen = Math.floor(snake.lengthFloat);
+            if (nextLen !== hudCacheRef.current.length) {
+              hudCacheRef.current.length = nextLen;
+              setLength(nextLen);
+            }
           }
           if (Math.floor(snake.lengthFloat) > snake.segments.length) {
             const last = snake.segments[snake.segments.length - 1]!;
             snake.segments.push({ x: last.x, y: last.y });
           }
-          return false;
+          const lastOrb = orbs.pop()!;
+          if (oi < orbs.length) orbs[oi] = lastOrb;
         }
-        return true;
-      });
+      }
 
-      // Body-to-body Collisions
+      // Body-to-body Collisions (squared distance avoids Math.hypot in tight inner loop)
       state.snakes.forEach((other) => {
         if (other.id === snake.id || other.dead) return;
         for (let i = 2; i < other.segments.length; i++) {
           const seg = other.segments[i]!;
-          if (Math.hypot(snake.head.x - seg.x, snake.head.y - seg.y) < 14) {
+          const cdx = snake.head.x - seg.x;
+          const cdy = snake.head.y - seg.y;
+          if (cdx * cdx + cdy * cdy < 196) {
             snake.dead = true;
             // Spawn loot orbs along snake corpse
             snake.segments.forEach((sSeg, sIdx) => {
@@ -729,7 +778,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
               {Math.floor(timeLeft / 60)}:{String(timeLeft % 60).padStart(2, '0')}
             </div>}
             {/* Score & Length Pill */}
-            <div className="p-1.5 sm:p-2.5 bg-slate-900/80 lg:bg-slate-900/90 backdrop-blur-md border border-emerald-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between shadow-lg pointer-events-auto">
+            <div className="p-1.5 sm:p-2.5 bg-slate-900/90 border border-emerald-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between shadow-lg pointer-events-auto">
               <div className="flex items-center gap-1 sm:gap-2">
                 <Trophy className="w-3 h-3 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
                 <span className="text-[8px] sm:text-[10px] font-bold text-slate-400 uppercase">Mass</span>
@@ -738,7 +787,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
             </div>
 
             {/* Length Pill */}
-            <div className="p-1.5 sm:p-2.5 px-2 sm:px-3 bg-slate-900/80 lg:bg-slate-900/90 backdrop-blur-md border border-indigo-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between sm:justify-center gap-1.5 shadow-lg pointer-events-auto">
+            <div className="p-1.5 sm:p-2.5 px-2 sm:px-3 bg-slate-900/90 border border-indigo-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between sm:justify-center gap-1.5 shadow-lg pointer-events-auto">
               <Zap className="w-3 h-3 sm:w-4 sm:h-4 text-indigo-400 shrink-0" />
               <div className="text-right sm:text-center">
                 <span className="text-[7px] sm:text-[9px] font-bold text-slate-400 uppercase block">Length</span>
@@ -747,7 +796,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
             </div>
 
             {/* Kills Pill */}
-            <div className="p-1.5 sm:p-2.5 px-2 sm:px-3 bg-slate-900/80 lg:bg-slate-900/90 backdrop-blur-md border border-rose-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between sm:justify-center gap-1.5 shadow-lg pointer-events-auto">
+            <div className="p-1.5 sm:p-2.5 px-2 sm:px-3 bg-slate-900/90 border border-rose-500/40 rounded-xl sm:rounded-2xl flex items-center justify-between sm:justify-center gap-1.5 shadow-lg pointer-events-auto">
               <Swords className="w-3 h-3 sm:w-4 sm:h-4 text-rose-400 shrink-0" />
               <div className="text-right sm:text-center">
                 <span className="text-[7px] sm:text-[9px] font-bold text-slate-400 uppercase block">Kills</span>
@@ -756,17 +805,18 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
             </div>
 
             {/* Boost Energy Bar */}
-            <div className="p-1.5 sm:p-2.5 bg-slate-900/80 lg:bg-slate-900/90 backdrop-blur-md border border-amber-500/40 rounded-xl sm:rounded-2xl flex flex-col justify-center shadow-lg pointer-events-auto">
+            <div className="p-1.5 sm:p-2.5 bg-slate-900/90 border border-amber-500/40 rounded-xl sm:rounded-2xl flex flex-col justify-center shadow-lg pointer-events-auto">
               <div className="flex items-center justify-between mb-0.5 sm:mb-1">
                 <div className="flex items-center gap-1">
                   <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400 shrink-0" />
                   <span className="text-[7px] sm:text-[9px] font-bold text-slate-400 uppercase">Boost</span>
                 </div>
-                <span className="text-[8px] sm:text-[10px] font-black font-mono text-amber-400">{Math.round(boostEnergy)}%</span>
+                <span ref={boostTextRef} className="text-[8px] sm:text-[10px] font-black font-mono text-amber-400">{Math.round(boostEnergy)}%</span>
               </div>
               <div className="w-full h-1 sm:h-1.5 bg-slate-800 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-all duration-75 rounded-full"
+                  ref={boostBarRef}
+                  className="h-full bg-gradient-to-r from-amber-500 to-rose-500 rounded-full"
                   style={{ width: `${boostEnergy}%` }}
                 />
               </div>

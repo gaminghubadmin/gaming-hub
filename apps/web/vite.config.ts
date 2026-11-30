@@ -37,6 +37,14 @@ export default defineConfig({
 
     rolldownOptions: {
       output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor-phaser", test: /[\\/]node_modules[\\/]phaser[\\/]/ },
+            { name: "vendor-motion", test: /[\\/]node_modules[\\/]framer-motion[\\/]/ },
+            { name: "vendor-socket", test: /[\\/]node_modules[\\/](socket\.io-client|engine\.io-client)[\\/]/ },
+            { name: "vendor-react", test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/]/ },
+          ],
+        },
         minify: {
           compress: { dropDebugger: true },
           codegen: { legalComments: 'none' },

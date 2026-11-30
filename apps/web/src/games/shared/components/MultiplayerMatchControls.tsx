@@ -25,7 +25,11 @@ import { useAuthStore } from "../../../store/authStore";
  */
 export function MultiplayerMatchControls() {
   const room = useMultiplayerStore((s) => s.room);
-  const gameState = useMultiplayerStore((s) => s.gameState);
+  const baseEngine = useMultiplayerStore((s) => Boolean(s.gameState && "drawOfferedBy" in s.gameState));
+  const stateFinished = useMultiplayerStore((s) => Boolean((s.gameState as { finished?: boolean } | null)?.finished));
+  const drawOfferedBy = useMultiplayerStore((s) => (s.gameState as { drawOfferedBy?: number | null } | null)?.drawOfferedBy ?? null);
+  const statePaused = useMultiplayerStore((s) => Boolean((s.gameState as { paused?: boolean } | null)?.paused));
+  const hasGameState = useMultiplayerStore((s) => s.gameState !== null);
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const isSpectator = useMultiplayerStore((s) => s.isSpectator);
   const rematchState = useMultiplayerStore((s) => s.rematchState);
@@ -39,17 +43,8 @@ export function MultiplayerMatchControls() {
   const declineRematch = useMultiplayerStore((s) => s.declineRematch);
   const userId = useAuthStore((s) => s.user?.id ?? null);
 
-  const state = gameState as (JsonObject & {
-    finished?: boolean;
-    currentSeat?: number;
-    drawOfferedBy?: number | null;
-    paused?: boolean;
-    pausedBy?: number | null;
-  }) | null;
-
-  const baseEngine = Boolean(state && "drawOfferedBy" in state);
-  const playing = room?.status === "playing" && state && !state.finished;
-  const ended = room?.status === "ended" || state?.finished;
+  const playing = room?.status === "playing" && hasGameState && !stateFinished;
+  const ended = room?.status === "ended" || stateFinished;
   const canAct = mySeat !== null && !isSpectator;
 
   const run = async (action: { type: string } & JsonObject) => {
@@ -182,11 +177,11 @@ export function MultiplayerMatchControls() {
           </button>
 
           {/* Draw offer / accept / decline */}
-          {state && state.drawOfferedBy === mySeat ? (
+          {drawOfferedBy === mySeat ? (
             <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-[10px] text-slate-400">
               <Handshake className="w-3.5 h-3.5 text-indigo-400" /> Draw offered
             </div>
-          ) : state && state.drawOfferedBy != null ? (
+          ) : drawOfferedBy != null ? (
             <>
               <button
                 onClick={() => void run({ type: "draw-accept" })}
@@ -214,7 +209,7 @@ export function MultiplayerMatchControls() {
           )}
 
           {/* Pause / resume */}
-          {state && state.paused ? (
+          {statePaused ? (
             <button
               onClick={() => void run({ type: "resume" })}
               className="col-span-2 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-bold transition-colors"

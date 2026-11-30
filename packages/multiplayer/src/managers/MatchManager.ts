@@ -50,8 +50,10 @@ export class MatchManager {
   private physicsIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private countdownTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly PHYSICS_TICK_MS = 16;
+  private readonly CONTINUOUS_REALTIME_ACTIONS = new Set(["paddle-move", "direction", "boost-start", "boost-stop"]);
   private loadTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private physicsLastAt = new Map<string, number>();
+  private fruitNinjaBroadcastTicks = new Map<string, number>();
   
   constructor(framework: MultiplayerFramework) {
     this.framework = framework;
@@ -67,6 +69,7 @@ export class MatchManager {
     for (const timer of this.loadTimers.values()) clearTimeout(timer);
     this.loadTimers.clear();
     this.physicsLastAt.clear();
+    this.fruitNinjaBroadcastTicks.clear();
     for (const intervalId of this.physicsIntervals.values()) {
       clearInterval(intervalId);
     }
@@ -94,6 +97,7 @@ export class MatchManager {
   
   stopPhysicsLoop(matchId: string): void {
     this.physicsLastAt.delete(matchId);
+    this.fruitNinjaBroadcastTicks.delete(matchId);
     const intervalId = this.physicsIntervals.get(matchId);
     if (intervalId) {
       clearInterval(intervalId);
@@ -120,9 +124,15 @@ export class MatchManager {
       const result = ["table-tennis", "snake-vs-worms"].includes(room.config.gameId) ? engine.tick(elapsed) : engine.tick();
       if (result && result.ok) {
         const hasEvents = result.events && result.events.length > 0;
-        const isPhysicsActive = room.config.gameId === "table-tennis"
+        let shouldBroadcast = room.config.gameId === "table-tennis"
           ? Boolean(result.state?.ball?.inPlay) : true;
-        if (hasEvents || isPhysicsActive) {
+        // Decouple Fruit Ninja's 60 Hz physics step from network broadcasts (~31 Hz when idle; immediate on events/finish).
+        if (room.config.gameId === "fruit-ninja" && !hasEvents && !result.state?.finished) {
+          const tickCount = (this.fruitNinjaBroadcastTicks.get(matchId) ?? 0) + 1;
+          this.fruitNinjaBroadcastTicks.set(matchId, tickCount);
+          shouldBroadcast = tickCount % 2 === 0;
+        }
+        if (hasEvents || shouldBroadcast || result.state?.finished) {
           await this.framework.syncManager.broadcastGameState(room, result.events ?? []);
         }
         if (result.state?.finished) {
@@ -602,9 +612,16 @@ export class MatchManager {
       // Record activity
       this.framework.playerManager.recordActivity(playerId);
       
-      // Snapshot previous state for rollback if downstream validation fails
+      // Snapshot previous state for rollback only when downstream anti-cheat validation can reject.
       const engine = room!.match!.engine as EngineInstance;
-      const previousState = (engine as any).state ? JSON.parse(JSON.stringify((engine as any).state)) : null;
+      const isContinuousInput = this.CONTINUOUS_REALTIME_ACTIONS.has(action.type);
+      const needsRollbackSnapshot =
+        this.framework.config.enableAntiCheat &&
+        (!isContinuousInput || (action as any).stateVersion !== undefined || (action as any).version !== undefined);
+      const previousState =
+        needsRollbackSnapshot && (engine as any).state
+          ? JSON.parse(JSON.stringify((engine as any).state))
+          : null;
       const seat = player.seat as number;
       const result = engine.apply(action as { type: string }, seat);
       
@@ -674,8 +691,20 @@ export class MatchManager {
           this.framework.replayManager.recordAction(room!, recorded);
         }
         
-        // Broadcast state update
-        await this.framework.syncManager.broadcastGameState(room!, result.events);
+        // Broadcast state update — skip duplicate immediate broadcast for continuous inputs
+        // when the fixed-rate physics loop is already broadcasting snapshots for this match.
+        const activeLoopCoversInput =
+          isContinuousInput &&
+          result.events.length === 0 &&
+          !result.finished &&
+          this.physicsIntervals.has(match.matchId) &&
+          (room!.config.gameId === "snake-vs-worms" ||
+            (room!.config.gameId === "table-tennis" &&
+              Boolean((engine as any).state?.ball?.inPlay) &&
+              !(engine as any).state?.paused));
+        if (!activeLoopCoversInput) {
+          await this.framework.syncManager.broadcastGameState(room!, result.events);
+        }
         
         // Check if match finished
         if (result.finished) {
