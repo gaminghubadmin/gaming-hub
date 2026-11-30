@@ -611,7 +611,7 @@ export async function adminTournamentsRoutes(app: FastifyInstance) {
   // ------------------------------------------------------------------
   // Admin Email Delivery Retry
   // ------------------------------------------------------------------
-  app.post("/api/admin/tournaments/emails/:id/retry", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/tournaments/emails/:id/retry", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:tournaments:manage", prisma);
     const { id } = routeParams(request);
     const { TournamentEmailService } = await import("../services/tournamentEmailService");
@@ -823,7 +823,7 @@ export async function adminTournamentsRoutes(app: FastifyInstance) {
     return TournamentValidationService.validateTournamentAnalytics({ gameId: gameId || undefined });
   });
 
-  app.post("/api/admin/tournaments/analytics/validate/run", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/tournaments/analytics/validate/run", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:tournaments:manage", prisma);
     const body = (request.body as any) || {};
     const { TournamentValidationService } = await import("../services/tournamentValidationService");
@@ -854,14 +854,14 @@ export async function adminTournamentsRoutes(app: FastifyInstance) {
     });
   });
 
-  app.post("/api/admin/tournaments/integrity-alerts/scan", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/tournaments/integrity-alerts/scan", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:tournaments:manage", prisma);
     const body = (request.body as any) || {};
     const { TournamentIntegrityAlertService } = await import("../services/tournamentIntegrityAlertService");
     return TournamentIntegrityAlertService.scanAndDetectAlerts(body.tournamentId);
   });
 
-  app.patch("/api/admin/tournaments/integrity-alerts/:id/status", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/tournaments/integrity-alerts/:id/status", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:tournaments:manage", prisma);
     const { id } = routeParams(request);
     const body = (request.body as any) || {};
@@ -872,7 +872,7 @@ export async function adminTournamentsRoutes(app: FastifyInstance) {
   // ------------------------------------------------------------------
   // Report Generation
   // ------------------------------------------------------------------
-  app.post("/api/admin/tournaments/reports/generate", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/tournaments/reports/generate", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:tournaments:view", prisma);
     const body = request.body as any;
     const { TournamentAnalyticsService } = await import("../services/tournamentAnalyticsService");

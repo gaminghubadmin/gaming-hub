@@ -101,7 +101,7 @@ export async function securityRoutes(app: FastifyInstance) {
     return { ok: true };
   });
   
-  app.post("/api/security/2fa/setup", { preHandler: authenticate }, async (request, reply) => {
+  app.post("/api/security/2fa/setup", { preHandler: authenticate, config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
     const user = requireUser(request);
     const data = parseSchema(setup2FASchema, request.body);
     
@@ -160,9 +160,11 @@ export async function securityRoutes(app: FastifyInstance) {
     };
   });
   
-  app.post("/api/security/2fa/verify", { preHandler: authenticate }, async (request) => {
+  app.post("/api/security/2fa/verify", { preHandler: authenticate, config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request) => {
     const user = requireUser(request);
     const data = parseSchema(verify2FASchema, request.body);
+
+    await check2FALockout(user.id);
     
     const profile = await prisma.profile.findUnique({
       where: { userId: user.id },
@@ -226,9 +228,11 @@ export async function securityRoutes(app: FastifyInstance) {
     return { ok: true, enabled: true };
   });
   
-  app.post("/api/security/2fa/disable", { preHandler: authenticate }, async (request) => {
+  app.post("/api/security/2fa/disable", { preHandler: [authenticate, requireMfa], config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request) => {
     const user = requireUser(request);
     const data = parseSchema(disable2FASchema, request.body);
+
+    await check2FALockout(user.id);
     
     const profile = await prisma.profile.findUnique({
       where: { userId: user.id },

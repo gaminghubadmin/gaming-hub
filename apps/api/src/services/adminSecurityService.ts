@@ -1,7 +1,7 @@
 import { prisma, UserRole } from "@gaming-hub/db";
 import { AppError, hasPermission, type Permission } from "@gaming-hub/shared";
 import { AuditLogService } from "./auditLogService";
-import { env } from "../env";
+import { isValidInternalApiKey } from "../lib/internalAuth";
 
 export interface RoleChangeInput {
   actorId: string;
@@ -95,8 +95,7 @@ export class AdminSecurityService {
    * 2. Verify Internal API Authorization Header
    */
   static verifyInternalAuth(internalKey?: string): boolean {
-    const expectedKey = env.INTERNAL_API_KEY;
-    if (!internalKey || internalKey !== expectedKey) {
+    if (!isValidInternalApiKey(internalKey)) {
       throw new AppError("UNAUTHORIZED", "Invalid or missing internal service key", 401);
     }
     return true;

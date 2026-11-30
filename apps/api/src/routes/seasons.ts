@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError } from "@gaming-hub/shared";
-import { authenticate } from "../plugins/authenticate";
+import { authenticate, requireMfa } from "../plugins/authenticate";
 import { requireUser, parseSchema, routeParams } from "../lib/http";
 import { SeasonService } from "../services/seasonService";
 
@@ -115,7 +115,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Admin: Create seasonal event.
    */
-  app.post("/api/admin/seasons", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/seasons", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -127,7 +127,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Admin: Update seasonal event.
    */
-  app.patch("/api/admin/seasons/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/seasons/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -140,7 +140,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Admin: Activate seasonal event.
    */
-  app.post("/api/admin/seasons/:id/activate", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/seasons/:id/activate", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -152,7 +152,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Admin: End seasonal event and settle rewards.
    */
-  app.post("/api/admin/seasons/:id/end", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/seasons/:id/end", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -164,7 +164,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Admin: Cancel seasonal event.
    */
-  app.post("/api/admin/seasons/:id/cancel", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/seasons/:id/cancel", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);

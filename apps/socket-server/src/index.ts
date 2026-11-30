@@ -38,6 +38,7 @@ import { GameEventBus } from "./events/GameEventBus";
 import { GameStateSyncManager } from "./sync/GameStateSyncManager";
 import { createAndFundRoomMatch, settleMatch, cancelMatch, reportTournamentMatchResult } from "./apiClient";
 import { checkInternalApiAuth } from "./internalApiCheck";
+import { isValidInternalApiKey } from "./internalAuth";
 import { runStartupStep } from "./startupStep";
 
 const logger = pino({
@@ -78,8 +79,7 @@ function toErrorPayload(error: unknown): SocketErrorPayload {
   if (error instanceof AppError) {
     return { code: error.code, message: error.message };
   }
-  const message = error instanceof Error ? error.message : "An unexpected error occurred";
-  return { code: "INTERNAL_ERROR", message };
+  return { code: "INTERNAL_ERROR", message: "An unexpected error occurred" };
 }
 
 let io!: Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents>;
@@ -93,7 +93,7 @@ async function main(): Promise<void> {
   io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents>(undefined as any, {
     cors: { origin: getSocketCorsOrigin(env.CORS_ORIGIN), credentials: true },
     transports: ["websocket", "polling"],
-    maxHttpBufferSize: 2 * 1024 * 1024,
+    maxHttpBufferSize: 128 * 1024,
   });
 
   const httpServer: HttpServer = createServer((req, res) => {
@@ -112,7 +112,12 @@ async function main(): Promise<void> {
     }
     if (req.method === "POST" && req.url === "/internal/notify") {
       // Internal push channel used by the API to synchronize wallet events to
-      // a user's live sockets. Guarded by the shared INTERNAL_API_KEY.
+      // a user's live sockets. Guarded by the shared INTERNAL_API_KEY before reading body.
+      if (!isValidInternalApiKey(req.headers["x-internal-key"])) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
+        return;
+      }
       let body = "";
       req.on("data", (chunk: Buffer) => {
         body += chunk;
@@ -120,11 +125,6 @@ async function main(): Promise<void> {
       });
       req.on("end", () => {
         try {
-          if (req.headers["x-internal-key"] !== env.INTERNAL_API_KEY) {
-            res.writeHead(401, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
-            return;
-          }
           const parsed = JSON.parse(body) as {
             userId?: unknown;
             event?: unknown;
@@ -149,6 +149,11 @@ async function main(): Promise<void> {
     }
 
     if (req.method === "POST" && req.url === "/internal/broadcast") {
+      if (!isValidInternalApiKey(req.headers["x-internal-key"])) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
+        return;
+      }
       let body = "";
       req.on("data", (chunk: Buffer) => {
         body += chunk;
@@ -156,11 +161,6 @@ async function main(): Promise<void> {
       });
       req.on("end", () => {
         try {
-          if (req.headers["x-internal-key"] !== env.INTERNAL_API_KEY) {
-            res.writeHead(401, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
-            return;
-          }
           const parsed = JSON.parse(body) as {
             room?: string;
             event?: string;
@@ -186,7 +186,7 @@ async function main(): Promise<void> {
 
     if (req.method === "POST" && req.url === "/internal/tournament/create-match") {
       // Internal endpoint for creating tournament matches with metadata
-      if (req.headers["x-internal-key"] !== env.INTERNAL_API_KEY) {
+      if (!isValidInternalApiKey(req.headers["x-internal-key"])) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
         return;
@@ -258,7 +258,7 @@ async function main(): Promise<void> {
           // Create tournament match directly with prisma
           const { prisma } = await import("@gaming-hub/db");
           const { getGameDefinition } = await import("@gaming-hub/shared");
-          const { randomUUID } = await import("node:crypto");
+          const { randomInt, randomUUID } = await import("node:crypto");
           const { createEngine, secureRandomSource } = await import("@gaming-hub/game-engine");
           const { holdWagers } = await import("./apiClient");
 
@@ -277,7 +277,7 @@ async function main(): Promise<void> {
           }
 
           const roomId = randomUUID();
-          const code = Array.from({ length: 6 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
+          const code = Array.from({ length: 6 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[randomInt(32)]).join("");
           const now = Date.now();
 
           // Tournament matches have 0 stake - entry fee already handled
@@ -447,9 +447,10 @@ async function main(): Promise<void> {
 
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, roomId, matchId }));
-        } catch (error: any) {
+        } catch (error: unknown) {
+          logger.error({ err: error }, "Internal tournament match creation failed");
           res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: false, error: error?.message || "INTERNAL_ERROR" }));
+          res.end(JSON.stringify({ ok: false, error: "INTERNAL_ERROR" }));
         }
       });
       return;
@@ -685,17 +686,33 @@ async function main(): Promise<void> {
       socket.leave("admin:analytics");
     });
 
-    // Tournament Subscription
+    // Tournament Subscription (validated IDs + bounded room subscriptions per socket)
+    const TOURNAMENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+    const MAX_TOURNAMENT_SUBSCRIPTIONS = 20;
+    const subscribedTournaments = new Set<string>();
+
     socket.on("tournament:subscribe", (payload, ack) => {
-      if (payload?.tournamentId) {
-        socket.join(`tournament:${payload.tournamentId}`);
+      const tournamentId = typeof payload?.tournamentId === "string" ? payload.tournamentId.trim() : "";
+      if (!TOURNAMENT_ID_RE.test(tournamentId)) {
+        ack?.({ ok: false, error: { code: "VALIDATION_ERROR", message: "Invalid tournamentId" } });
+        return;
+      }
+      if (!subscribedTournaments.has(tournamentId)) {
+        if (subscribedTournaments.size >= MAX_TOURNAMENT_SUBSCRIPTIONS) {
+          ack?.({ ok: false, error: { code: "RATE_LIMITED", message: "Too many active tournament subscriptions" } });
+          return;
+        }
+        subscribedTournaments.add(tournamentId);
+        socket.join(`tournament:${tournamentId}`);
       }
       if (ack) ack({ ok: true, data: { subscribed: true } });
     });
 
     socket.on("tournament:unsubscribe", (payload) => {
-      if (payload?.tournamentId) {
-        socket.leave(`tournament:${payload.tournamentId}`);
+      const tournamentId = typeof payload?.tournamentId === "string" ? payload.tournamentId.trim() : "";
+      if (TOURNAMENT_ID_RE.test(tournamentId)) {
+        subscribedTournaments.delete(tournamentId);
+        socket.leave(`tournament:${tournamentId}`);
       }
     });
 
@@ -855,21 +872,39 @@ async function main(): Promise<void> {
       }),
     );
 
-    // Chat
+    // Chat (bounded payload validation + per-socket sliding window rate limit)
+    const chatTimestamps: number[] = [];
+    const assertChatRateLimit = () => {
+      const now = Date.now();
+      while (chatTimestamps.length > 0 && now - chatTimestamps[0] > 10_000) {
+        chatTimestamps.shift();
+      }
+      if (chatTimestamps.length >= 20) {
+        throw new AppError("RATE_LIMITED", "Too many chat events; slow down");
+      }
+      chatTimestamps.push(now);
+    };
+
     socket.on("chat:message", (payload, ack) =>
       void guard(ack, async () => {
-        const room = framework.roomManager.getRoom(payload.roomId);
-        if (!room) throw new Error("Room not found");
+        assertChatRateLimit();
+        const roomId = typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
+        const rawText = typeof payload?.text === "string" ? payload.text.trim() : "";
+        if (!roomId || !rawText) {
+          throw new AppError("VALIDATION_ERROR", "roomId and non-empty text are required");
+        }
+        const room = framework.roomManager.getRoom(roomId);
+        if (!room) throw new AppError("ROOM_NOT_FOUND", "Room not found");
         
         const player = room.players.get(user.userId) || room.spectators.get(user.userId);
-        if (!player) throw new Error("Not in room");
+        if (!player) throw new AppError("FORBIDDEN", "Not in room");
         
         const message = {
           id: `${Date.now()}_${user.userId}`,
-          roomId: payload.roomId,
+          roomId,
           userId: user.userId,
           senderName: player.displayName,
-          body: payload.text.slice(0, 500),
+          body: rawText.slice(0, 500),
           isSystem: false,
           createdAt: new Date().toISOString(),
         };
@@ -889,17 +924,23 @@ async function main(): Promise<void> {
 
     socket.on("chat:emoji", (payload, ack) =>
       void guard(ack, async () => {
-        const room = framework.roomManager.getRoom(payload.roomId);
-        if (!room) throw new Error("Room not found");
+        assertChatRateLimit();
+        const roomId = typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
+        const rawEmoji = typeof payload?.emoji === "string" ? payload.emoji.trim() : "";
+        if (!roomId || !rawEmoji || rawEmoji.length > 32) {
+          throw new AppError("VALIDATION_ERROR", "Valid roomId and emoji are required");
+        }
+        const room = framework.roomManager.getRoom(roomId);
+        if (!room) throw new AppError("ROOM_NOT_FOUND", "Room not found");
         
         const player = room.players.get(user.userId) || room.spectators.get(user.userId);
-        if (!player) throw new Error("Not in room");
+        if (!player) throw new AppError("FORBIDDEN", "Not in room");
         
         framework.syncManager.broadcastToRoom(room, "chat:emoji", {
-          roomId: payload.roomId,
+          roomId,
           userId: user.userId,
           senderName: player.displayName,
-          emoji: payload.emoji,
+          emoji: rawEmoji,
           createdAt: new Date().toISOString(),
         });
         
@@ -909,14 +950,17 @@ async function main(): Promise<void> {
 
     socket.on("chat:typing", (payload, ack) =>
       void guard(ack, async () => {
-        const room = framework.roomManager.getRoom(payload.roomId);
-        if (!room) throw new Error("Room not found");
+        assertChatRateLimit();
+        const roomId = typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
+        if (!roomId) throw new AppError("VALIDATION_ERROR", "roomId is required");
+        const room = framework.roomManager.getRoom(roomId);
+        if (!room) throw new AppError("ROOM_NOT_FOUND", "Room not found");
         
         const player = room.players.get(user.userId) || room.spectators.get(user.userId);
-        if (!player) throw new Error("Not in room");
+        if (!player) throw new AppError("FORBIDDEN", "Not in room");
         
         framework.syncManager.broadcastToRoom(room, "chat:typing", {
-          roomId: payload.roomId,
+          roomId,
           userId: user.userId,
           senderName: player.displayName,
           typing: true,
@@ -978,6 +1022,11 @@ async function main(): Promise<void> {
         }
 
         await assertFeatureEnabled("games.matchmaking", "Matchmaking");
+        if (parsed.data.stake > 0) {
+          await assertFeatureEnabled("games.realMoney", "Real-money play");
+        } else {
+          await assertFeatureEnabled("games.practice", "Practice mode");
+        }
         const mode = parsed.data.gameMode || "casual";
         const result = await framework.matchmakingManager.joinQueue({
           playerId: user.userId,

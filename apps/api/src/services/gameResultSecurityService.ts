@@ -1,6 +1,6 @@
 import { prisma } from "@gaming-hub/db";
 import { AppError } from "@gaming-hub/shared";
-import { env } from "../env";
+import { isValidInternalApiKey } from "../lib/internalAuth";
 import { SettlementService } from "./settlementService";
 import { processMatchResult } from "./tournamentEngine";
 
@@ -79,7 +79,7 @@ export class GameResultSecurityService {
 
     // Rule 2: Verify internal socket authorization
     if (params.caller === "INTERNAL_SOCKET") {
-      if (!params.internalKey || params.internalKey !== env.INTERNAL_API_KEY) {
+      if (!isValidInternalApiKey(params.internalKey)) {
         throw new AppError("UNAUTHORIZED", "Invalid or missing internal API key", 401);
       }
     }
@@ -144,7 +144,7 @@ export class GameResultSecurityService {
     }
 
     if (params.caller === "INTERNAL_SOCKET") {
-      if (!params.internalKey || params.internalKey !== env.INTERNAL_API_KEY) {
+      if (!isValidInternalApiKey(params.internalKey)) {
         throw new AppError("UNAUTHORIZED", "Invalid or missing internal API key", 401);
       }
     }

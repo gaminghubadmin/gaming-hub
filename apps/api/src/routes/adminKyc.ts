@@ -9,6 +9,7 @@ import {
   kycSetWithdrawalLimitsSchema,
   kycDocumentConfigSchema,
   AppError,
+  clampPagination,
 } from "@gaming-hub/shared";
 import { authenticate, requireMfa } from "../plugins/authenticate";
 import { requireUser, parseSchema, queryParams, queryString } from "../lib/http";
@@ -22,8 +23,7 @@ export async function adminKycRoutes(app: FastifyInstance) {
   app.get("/api/admin/kyc/pending", { preHandler: authenticate }, async (request) => {
     await requirePermission(request, "admin:kyc:view", prisma);
     const q = queryParams(request);
-    const page = Number(queryString(q.page)) || 1;
-    const pageSize = Number(queryString(q.pageSize)) || 20;
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
 
     const result = await KycService.listPending(page, pageSize);
 
@@ -50,8 +50,7 @@ export async function adminKycRoutes(app: FastifyInstance) {
     await requirePermission(request, "admin:kyc:view", prisma);
     const params = request.params as { status: string };
     const q = queryParams(request);
-    const page = Number(queryString(q.page)) || 1;
-    const pageSize = Number(queryString(q.pageSize)) || 20;
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
 
     const status = params.status as KycStatus;
     if (!Object.values(KycStatus).includes(status)) {
@@ -148,6 +147,7 @@ export async function adminKycRoutes(app: FastifyInstance) {
     const stats = FileUploadService.getStats(doc.fileUrl);
     if (stats.exists) {
       const buffer = await readFile(doc.fileUrl);
+      reply.header("Content-Disposition", "attachment");
       reply.type(doc.mimeType);
       return reply.send(buffer);
     }
@@ -155,7 +155,7 @@ export async function adminKycRoutes(app: FastifyInstance) {
     throw new AppError("NOT_FOUND", "File not available", 404);
   });
 
-  app.post("/api/admin/kyc/start-review/:requestId", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/kyc/start-review/:requestId", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:kyc:review", prisma);
     const user = requireUser(request);
     const params = request.params as { requestId: string };

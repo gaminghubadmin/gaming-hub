@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { prisma } from "@gaming-hub/db";
-import { authenticate } from "../plugins/authenticate";
+import { authenticate, requireMfa } from "../plugins/authenticate";
 import { parseSchema, routeParams, queryParams, queryString } from "../lib/http";
 import { clampPagination } from "@gaming-hub/shared";
 import { requirePermission } from "../lib/permissions";
@@ -168,20 +168,20 @@ export async function supportRoutes(app: FastifyInstance) {
   // ============================================================================
 
   // Categories (Admin)
-  app.post("/api/admin/support/categories", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/support/categories", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage", prisma);
     const input = parseSchema(createCategorySchema, request.body);
     return createCategory(input, admin.id);
   });
 
-  app.patch("/api/admin/support/categories/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/support/categories/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     const input = parseSchema(updateCategorySchema, request.body);
     return updateCategory(id, input);
   });
 
-  app.delete("/api/admin/support/categories/:id", { preHandler: authenticate }, async (request) => {
+  app.delete("/api/admin/support/categories/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     return deleteCategory(id);
@@ -200,7 +200,7 @@ export async function supportRoutes(app: FastifyInstance) {
     return listArticles(page, pageSize, { categoryId, contentType, status, tag });
   });
 
-  app.post("/api/admin/support/articles", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/support/articles", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage", prisma);
     const input = parseSchema(createArticleSchema, request.body);
     return createArticle(input, admin.id);
@@ -212,21 +212,21 @@ export async function supportRoutes(app: FastifyInstance) {
     return getArticleById(id);
   });
 
-  app.patch("/api/admin/support/articles/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/support/articles/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     const input = parseSchema(updateArticleSchema, request.body);
     return updateArticle(id, input, admin.id);
   });
 
-  app.patch("/api/admin/support/articles/:id/status", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/support/articles/:id/status", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     const { status } = parseSchema(z.object({ status: z.enum(["DRAFT", "PUBLISHED", "ARCHIVED"]) }), request.body);
     return setArticleStatus(id, status);
   });
 
-  app.delete("/api/admin/support/articles/:id", { preHandler: authenticate }, async (request) => {
+  app.delete("/api/admin/support/articles/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     return deleteArticle(id);
@@ -240,20 +240,20 @@ export async function supportRoutes(app: FastifyInstance) {
     return listPageMappings(articleId);
   });
 
-  app.post("/api/admin/support/mappings", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/support/mappings", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const input = parseSchema(createMappingSchema, request.body);
     return createPageMapping(input);
   });
 
-  app.patch("/api/admin/support/mappings/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/support/mappings/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     const input = parseSchema(updateMappingSchema, request.body);
     return updatePageMapping(id, input);
   });
 
-  app.delete("/api/admin/support/mappings/:id", { preHandler: authenticate }, async (request) => {
+  app.delete("/api/admin/support/mappings/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     await requirePermission(request, "admin:crm:manage", prisma);
     const { id } = routeParams(request);
     return deletePageMapping(id);

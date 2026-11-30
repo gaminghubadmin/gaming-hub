@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError } from "@gaming-hub/shared";
-import { authenticate } from "../plugins/authenticate";
+import { authenticate, requireMfa } from "../plugins/authenticate";
 import { requireUser, parseSchema, routeParams } from "../lib/http";
 import { AchievementService } from "../services/achievementService";
 
@@ -68,7 +68,7 @@ export async function achievementsRoutes(app: FastifyInstance) {
   /**
    * Admin: Create new achievement.
    */
-  app.post("/api/admin/achievements", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/achievements", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -80,7 +80,7 @@ export async function achievementsRoutes(app: FastifyInstance) {
   /**
    * Admin: Update existing achievement definition.
    */
-  app.patch("/api/admin/achievements/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/achievements/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -93,7 +93,7 @@ export async function achievementsRoutes(app: FastifyInstance) {
   /**
    * Admin: Manually unlock an achievement for a player with audit logging.
    */
-  app.post("/api/admin/achievements/manual-unlock", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/achievements/manual-unlock", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);

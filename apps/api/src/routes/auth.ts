@@ -23,14 +23,13 @@ const SESSION_LOCKOUT_MAX_ATTEMPTS = 15;
 async function isLockedOut(email: string | null): Promise<boolean> {
   if (!email) return false;
   const since = new Date(Date.now() - SESSION_LOCKOUT_WINDOW_MS);
-  const failures = await prisma.auditLog.findMany({
-    where: { action: "auth.session.failed", createdAt: { gte: since } },
-    select: { meta: true },
+  const count = await prisma.auditLog.count({
+    where: {
+      action: "auth.session.failed",
+      createdAt: { gte: since },
+      meta: { path: ["email"], equals: email },
+    },
   });
-  const count = failures.filter((row) => {
-    const meta = row.meta as { email?: unknown } | null;
-    return meta?.email === email;
-  }).length;
   return count >= SESSION_LOCKOUT_MAX_ATTEMPTS;
 }
 
@@ -94,7 +93,7 @@ export async function authRoutes(app: FastifyInstance) {
       if (general.maintenanceEnabled) {
         auditFromRequest(request, {
           actorType: "system",
-          action: "auth.session.failed",
+          action: "auth.session.rejected",
           category: "auth",
           meta: { reason: "maintenance", email: verified.email },
         });

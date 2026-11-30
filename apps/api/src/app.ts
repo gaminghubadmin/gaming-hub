@@ -48,6 +48,7 @@ import { adminTournamentsRoutes } from "./routes/adminTournaments";
 import { seasonsRoutes } from "./routes/seasons";
 import { isFeatureEnabled } from "./services/featureFlags";
 import { instrument } from "./services/metrics";
+import { isValidInternalApiKey } from "./lib/internalAuth";
 import proxyAddr from "@fastify/proxy-addr";
 
 export function buildApp() {
@@ -130,7 +131,9 @@ export function buildApp() {
     skipOnError: false,
     max: env.RATE_LIMIT_MAX,
     timeWindow: "1 minute",
-    allowList: (req) => req.url.startsWith("/health"),
+    allowList: (req) =>
+      req.url.startsWith("/health") ||
+      (req.url.startsWith("/internal/") && isValidInternalApiKey(req.headers["x-internal-key"])),
     // The plugin throws whatever this builder returns, so return an AppError
     // for our error handler to translate into a proper 429 response.
     errorResponseBuilder: (_req, context) =>
@@ -163,7 +166,9 @@ export function buildApp() {
       url.startsWith("/api/admin/") ||
       // Version config must always be readable (even under maintenance) so the
       // Android gate can evaluate before the user does anything.
-      url === "/api/app/version-config"
+      url === "/api/app/version-config" ||
+      // Authenticated internal service calls (e.g. active match settlement/cancel) must not fail during maintenance.
+      (url.startsWith("/internal/") && isValidInternalApiKey(request.headers["x-internal-key"]))
     ) {
       return;
     }

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { AppError } from "@gaming-hub/shared";
-import { env } from "../env";
+import { isValidInternalApiKey } from "../lib/internalAuth";
 import { metricsText } from "../services/metrics";
 
 /**
@@ -10,7 +10,7 @@ import { metricsText } from "../services/metrics";
 export async function metricsRoutes(app: FastifyInstance) {
   app.addHook("preHandler", async (request, _reply) => {
     const key = request.headers["x-internal-key"];
-    if (key !== env.INTERNAL_API_KEY) {
+    if (!isValidInternalApiKey(key)) {
       throw new AppError("UNAUTHORIZED", "Invalid internal key", 401);
     }
   });

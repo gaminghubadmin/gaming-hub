@@ -15,7 +15,8 @@ Thumbs.db
 .vscode
 .idea
 
-# Local audit evidence and native build output are not server runtime inputs.
+# Local audit evidence, backups, and native build output are not server runtime inputs.
+backups
 security-reports
 apps/web/android
 apps/web/ios

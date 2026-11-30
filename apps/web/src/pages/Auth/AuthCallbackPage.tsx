@@ -46,7 +46,9 @@ export function AuthCallbackPage() {
           throw new Error(errorDescription || error || "Authentication failed");
         }
 
-        const nextParam = searchParams.get("next");
+        const rawNextParam = searchParams.get("next");
+        const nextParam =
+          rawNextParam && /^\/(?!\/)/.test(rawNextParam) ? rawNextParam : null;
         const type = searchParams.get("type") || hashParams.get("type");
         const isRecovery =
           type === "recovery" ||

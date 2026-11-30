@@ -212,11 +212,11 @@ export async function uploadKycDocument(data: UploadDocumentInput) {
   });
 
   if (!request) {
-    throw new Error("KYC request not found");
+    throw new AppError("NOT_FOUND", "KYC request not found", 404);
   }
 
   if (request.userId !== data.userId) {
-    throw new Error("Unauthorized to upload documents for this request");
+    throw new AppError("FORBIDDEN", "Unauthorized to upload documents for this request", 403);
   }
 
   assertEditable(request.status);

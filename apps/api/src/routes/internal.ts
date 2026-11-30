@@ -3,6 +3,7 @@ import { AppError } from "@gaming-hub/shared";
 import type { MatchFundingRequest } from "@gaming-hub/shared";
 import { env } from "../env";
 import { routeParams, queryString } from "../lib/http";
+import { isValidInternalApiKey } from "../lib/internalAuth";
 import { holdMatchWagers, settleMatch, GameCoinService } from "../services/settlement";
 import { processMatchResult } from "../services/tournamentEngine";
 import { TournamentMatchService } from "../services/tournamentMatchService";
@@ -14,13 +15,14 @@ import { TournamentMatchService } from "../services/tournamentMatchService";
 export async function internalRoutes(app: FastifyInstance) {
   app.addHook("preHandler", async (request, _reply) => {
     const key = request.headers["x-internal-key"];
-    if (key !== env.INTERNAL_API_KEY) {
+    if (!isValidInternalApiKey(key)) {
       throw new AppError("UNAUTHORIZED", "Invalid internal key", 401);
     }
   });
 
-  // Internal service-to-service calls authenticated by x-internal-key should not be throttled by public rate limits.
-  const INTERNAL_CONFIG = { rateLimit: false };
+  // Unauthenticated calls to /internal/* remain rate-limited; valid x-internal-key
+  // requests are allow-listed in @fastify/rate-limit inside app.ts.
+  const INTERNAL_CONFIG = {};
 
   app.post("/internal/matches/create-and-fund", { config: INTERNAL_CONFIG }, async (request) => {
     try {

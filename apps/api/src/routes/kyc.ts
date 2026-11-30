@@ -174,12 +174,9 @@ export async function kycRoutes(app: FastifyInstance) {
         fileSize: document.fileSize,
       };
     } catch (err) {
-      console.error("KYC Upload Error:", err);
-      throw new AppError(
-        "VALIDATION_ERROR",
-        err instanceof Error ? err.message : "Failed to upload document",
-        400
-      );
+      if (err instanceof AppError) throw err;
+      request.log.error({ err }, "KYC upload failed");
+      throw new AppError("VALIDATION_ERROR", "Failed to upload document", 400);
     }
   });
 
@@ -209,11 +206,8 @@ export async function kycRoutes(app: FastifyInstance) {
       };
     } catch (err) {
       if (err instanceof AppError) throw err;
-      throw new AppError(
-        "VALIDATION_ERROR",
-        err instanceof Error ? err.message : "Failed to submit KYC request",
-        400
-      );
+      request.log.error({ err }, "KYC submit failed");
+      throw new AppError("VALIDATION_ERROR", "Failed to submit KYC request", 400);
     }
   });
 

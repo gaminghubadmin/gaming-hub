@@ -48,12 +48,17 @@
     "deepmerge-ts": "8.0.0",
     "brace-expansion@^5.0.0": "5.0.12",
     "brace-expansion@^1.0.0": "1.1.21",
-    "fast-uri@^3.0.0": "3.1.8",
-    "fast-uri@^4.0.0": "4.1.5",
+    "fast-uri@^3.0.0": "3.1.9",
+    "fast-uri@^4.0.0": "4.2.4",
     "xcode": {
       "uuid": "11.1.1"
     },
-    "qs": "6.16.0"
+    "qs": "6.17.1",
+    "effect": "^3.22.5",
+    "follow-redirects": "^1.16.3",
+    "glob": "^14.0.7",
+    "minimatch": "^11.0.9",
+    "zod": "^4.6.7"
   },
   "dependencies": {
     "@capacitor/ios": "^8.5.1",

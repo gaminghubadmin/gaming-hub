@@ -151,7 +151,7 @@ export async function referralsRoutes(app: FastifyInstance) {
     });
   });
 
-  app.post("/api/admin/referrals/:id/reverse", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/referrals/:id/reverse", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
@@ -206,10 +206,11 @@ export async function referralsRoutes(app: FastifyInstance) {
       throw new AppError("FORBIDDEN", "Admin access required", 403);
     }
     const q = queryParams(request);
+    const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
     const { AffiliateService } = await import("../services/affiliateService");
     return AffiliateService.listAdminCommissions({
-      page: q.page ? Number(q.page) : 1,
-      pageSize: q.pageSize ? Number(q.pageSize) : 20,
+      page,
+      pageSize,
       status: queryString(q.status),
       mode: queryString(q.mode),
       searchReferrer: queryString(q.searchReferrer),

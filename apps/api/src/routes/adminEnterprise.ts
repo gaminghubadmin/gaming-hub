@@ -263,7 +263,7 @@ export async function adminEnterpriseRoutes(app: FastifyInstance) {
     return getErrorDetail(id);
   });
 
-  app.patch("/api/admin/errors/:id/status", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/errors/:id/status", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:errors:manage");
     const { id } = routeParams(request);
     const { status } = parseSchema(errorStatusSchema, request.body);
@@ -356,14 +356,14 @@ export async function adminEnterpriseRoutes(app: FastifyInstance) {
     return listAllAnnouncements(page, pageSize);
   });
 
-  app.post("/api/admin/announcements", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/announcements", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:announcements:manage");
     const input = parseSchema(announcementCreateSchema, request.body);
     const announcement = await createAnnouncement(input, admin.id);
     return announcement;
   });
 
-  app.patch("/api/admin/announcements/:id", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/announcements/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:announcements:manage");
     const { id } = routeParams(request);
     const input = parseSchema(announcementPatchSchema, request.body);
@@ -371,7 +371,7 @@ export async function adminEnterpriseRoutes(app: FastifyInstance) {
     return announcement;
   });
 
-  app.delete("/api/admin/announcements/:id", { preHandler: authenticate }, async (request) => {
+  app.delete("/api/admin/announcements/:id", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:announcements:manage");
     const { id } = routeParams(request);
     await deleteAnnouncement(id, admin.id);
@@ -394,14 +394,14 @@ export async function adminEnterpriseRoutes(app: FastifyInstance) {
     return getTicket(admin.id, id, true);
   });
 
-  app.post("/api/admin/tickets/:id/reply", { preHandler: authenticate }, async (request) => {
+  app.post("/api/admin/tickets/:id/reply", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage");
     const { id } = routeParams(request);
     const { body } = parseSchema(z.object({ body: z.string().trim().min(1).max(4000) }), request.body);
     return replyToTicket(admin.id, id, body, true);
   });
 
-  app.patch("/api/admin/tickets/:id/status", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/tickets/:id/status", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage");
     const { id } = routeParams(request);
     const { status } = parseSchema(z.object({ status: z.enum(["OPEN", "PENDING", "RESOLVED", "CLOSED"]) }), request.body);
@@ -409,7 +409,7 @@ export async function adminEnterpriseRoutes(app: FastifyInstance) {
     return { ok: true, status: ticket.status };
   });
 
-  app.patch("/api/admin/tickets/:id/assign", { preHandler: authenticate }, async (request) => {
+  app.patch("/api/admin/tickets/:id/assign", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const admin = await requirePermission(request, "admin:crm:manage");
     const { id } = routeParams(request);
     const { assignedTo } = parseSchema(z.object({ assignedTo: z.string().max(100).nullable() }), request.body);
