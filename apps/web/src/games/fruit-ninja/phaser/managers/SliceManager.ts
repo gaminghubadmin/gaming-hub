@@ -16,11 +16,17 @@ export class SliceManager {
 
   private isComboActive = false;
   private comboTier = 0;
+  private enabled = true;
   private onBladeInput?: (type: "slice-begin" | "slice-move" | "slice-end", x: number, y: number) => void;
 
   constructor(scene: Phaser.Scene, fruitManager: FruitManager) {
     this.scene = scene;
     this.fruitManager = fruitManager;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) this.clear();
   }
 
   setComboActive(active: boolean, tier = 0): void {
@@ -49,12 +55,12 @@ export class SliceManager {
   }
 
   private onPointerDown(pointer: Phaser.Input.Pointer): void {
-    if (this.scene.registry.get("isMobilePortrait")) return;
+    if (!this.enabled || this.scene.registry.get("isMobilePortrait")) return;
     this.startSlicePoint(pointer.x, pointer.y);
   }
 
   private onPointerMove(pointer: Phaser.Input.Pointer): void {
-    if (this.scene.registry.get("isMobilePortrait")) return;
+    if (!this.enabled || this.scene.registry.get("isMobilePortrait")) return;
     if (!pointer.isDown) return;
 
     const now = this.scene.time.now;
@@ -70,11 +76,13 @@ export class SliceManager {
   }
 
   public startSlicePoint(x: number, y: number): void {
+    if (!this.enabled) return;
     this.points = [{ x, y, time: this.scene.time.now }];
     this.onBladeInput?.("slice-begin", x, y);
   }
 
   public addSlicePoint(x: number, y: number): void {
+    if (!this.enabled) return;
     const now = this.scene.time.now;
     const currentPoint: TrailPoint = { x, y, time: now };
     this.points.push(currentPoint);
@@ -86,12 +94,13 @@ export class SliceManager {
   }
 
   public endSlicePoint(): void {
+    if (!this.enabled) return;
     const last = this.points[this.points.length - 1];
     if (last) this.onBladeInput?.("slice-end", last.x, last.y);
   }
 
   private onPointerUp(): void {
-    if (this.scene.registry.get("isMobilePortrait")) return;
+    if (!this.enabled || this.scene.registry.get("isMobilePortrait")) return;
     this.endSlicePoint();
   }
 
@@ -234,7 +243,7 @@ export class SliceManager {
 
   clear(): void {
     this.points = [];
-    this.trailGraphics.clear();
+    this.trailGraphics?.clear();
   }
 }
 

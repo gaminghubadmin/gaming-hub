@@ -527,6 +527,35 @@ export class TextureManager {
         ctx.fill();
         break;
       }
+
+      case "pear": {
+        const pearFlesh = ctx.createRadialGradient(cx, cy + r * 0.15, 0, cx, cy + r * 0.15, r * 0.82);
+        pearFlesh.addColorStop(0, "#fefce8");
+        pearFlesh.addColorStop(0.75, "#ecfccb");
+        pearFlesh.addColorStop(1, "#bef264");
+        ctx.fillStyle = pearFlesh;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + r * 0.15, r * 0.65, r * 0.78, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#713f12";
+        ctx.beginPath();
+        ctx.ellipse(cx + (side === "left" ? -5 : 5), cy + r * 0.2, 3, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case "life": {
+        const lifeGlow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.85);
+        lifeGlow.addColorStop(0, "#ffffff");
+        lifeGlow.addColorStop(0.55, "#86efac");
+        lifeGlow.addColorStop(1, "#22c55e");
+        ctx.fillStyle = lifeGlow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.84, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
     }
 
     // Cut edge glistening highlight line

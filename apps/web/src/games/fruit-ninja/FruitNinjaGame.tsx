@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { GameWrapper } from "../../components/GameWrapper";
 import { FruitNinjaPhaserGame } from "./FruitNinjaPhaserGame";
 import { useMultiplayerStore } from "../../store/multiplayerStore";
 import { MultiplayerMatchPanel } from "../shared/components/MultiplayerMatchPanel";
-import { Trophy, RefreshCcw, Shield, Zap, Sparkles, Flame, Coins, Swords, MessageSquare, Users, X } from "lucide-react";
+import type FruitNinjaScene from "./phaser/scenes/FruitNinjaScene";
+import { Trophy, RefreshCcw, Shield, Zap, Sparkles, Flame, Coins, Swords, MessageSquare, Users, X, Volume2, VolumeX } from "lucide-react";
 
 interface FruitNinjaProps {
   mode: "ai" | "multiplayer";
@@ -16,16 +17,42 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
   const [isPlaying, setIsPlaying] = useState(isMultiplayer);
   const [playMode, setPlayMode] = useState<"classic" | "zen">("classic");
   const [showMobilePanel, setShowMobilePanel] = useState(false);
+  const [isGameOver, setIsGameOver] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const sceneRef = useRef<FruitNinjaScene | null>(null);
   const room = useMultiplayerStore((s) => s.room);
+  const winner = useMultiplayerStore((s) => s.winner);
+  const mpFinished = useMultiplayerStore((s) => Boolean((s.gameState as { finished?: boolean } | null)?.finished));
 
   const activePlayMode = isMultiplayer ? "classic" : playMode;
 
-  const startGame = () => setIsPlaying(true);
-  const resetGame = () => setIsPlaying(false);
+  const startGame = () => {
+    setIsGameOver(false);
+    setSceneReady(false);
+    setIsPlaying(true);
+  };
+  const resetGame = () => {
+    setIsGameOver(false);
+    setSceneReady(false);
+    setIsPlaying(false);
+  };
+
+  const handleSceneReady = useCallback((scene: FruitNinjaScene) => {
+    sceneRef.current = scene;
+    setSceneReady(true);
+    setIsMuted(scene.isAudioMuted());
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    setIsMuted(scene.toggleAudioMute());
+  }, []);
 
   const handleReplay = () => {
     if (isMultiplayer) {
-      void useMultiplayerStore.getState().rematch();
+      void useMultiplayerStore.getState().requestRematch();
       return;
     }
     resetGame();
@@ -33,10 +60,20 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
   };
 
   const isGameStarted = isMultiplayer || isPlaying;
+  const effectiveGameOver = isMultiplayer ? Boolean(mpFinished || winner || isGameOver) : isGameOver;
 
   if (isGameStarted) {
     return (
-      <GameWrapper title="Fruit Ninja Blade" gameId="fruit-ninja" mode={initialMode} stake={stake} onBack={onBack} isFullscreen>
+      <GameWrapper
+        title="Fruit Ninja Blade"
+        gameId="fruit-ninja"
+        mode={initialMode}
+        stake={stake}
+        onBack={onBack}
+        isFullscreen
+        isGameOver={effectiveGameOver}
+        readyForMultiplayer={sceneReady}
+      >
         <div className="flex flex-col lg:flex-row items-center justify-center gap-3 lg:gap-6 w-full h-full p-1 sm:p-2 lg:p-4 relative select-none overflow-hidden">
           <div className={`flex flex-col items-center justify-center gap-0 lg:gap-4 w-full h-full overflow-hidden ${isMultiplayer ? "lg:flex-1 lg:min-w-0 lg:min-h-0" : ""}`}>
             <FruitNinjaPhaserGame
@@ -44,15 +81,29 @@ export const FruitNinjaGame: React.FC<FruitNinjaProps> = ({ mode: initialMode, s
               isMultiplayer={isMultiplayer}
               onBack={onBack}
               onReplay={handleReplay}
+              onSceneReady={handleSceneReady}
+              onGameOver={setIsGameOver}
             />
-            {!isMultiplayer && (
+            <div className="hidden lg:flex items-center gap-3">
               <button
-                onClick={resetGame}
-                className="hidden lg:flex px-6 py-2.5 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 rounded-xl font-black text-rose-400 text-xs tracking-wider uppercase items-center gap-2 shadow-lg transition-all hover:scale-105 active:scale-95 cursor-pointer"
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={isMuted ? "Unmute sound" : "Mute sound"}
+                className="px-4 py-2.5 bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 rounded-xl font-bold text-slate-300 hover:text-white text-xs tracking-wider uppercase flex items-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer"
               >
-                <RefreshCcw className="w-4 h-4" /> Reset Match
+                {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
+                <span>{isMuted ? "Muted" : "Sound On"}</span>
               </button>
-            )}
+              {!isMultiplayer && (
+                <button
+                  type="button"
+                  onClick={resetGame}
+                  className="px-6 py-2.5 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 rounded-xl font-black text-rose-400 text-xs tracking-wider uppercase flex items-center gap-2 shadow-lg transition-all hover:scale-105 active:scale-95 cursor-pointer"
+                >
+                  <RefreshCcw className="w-4 h-4" /> Reset Match
+                </button>
+              )}
+            </div>
           </div>
           {isMultiplayer && (
             <div className="hidden lg:flex flex-col flex-shrink-0 w-full max-w-[320px] xl:max-w-[340px] h-full max-h-[calc(100dvh-4.25rem)] justify-center py-1">

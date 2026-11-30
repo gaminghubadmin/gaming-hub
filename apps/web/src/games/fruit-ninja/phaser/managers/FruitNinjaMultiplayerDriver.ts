@@ -3,11 +3,12 @@ import type { FruitNinjaState } from "@gaming-hub/game-engine";
 import { safeRandomUUID } from "@gaming-hub/shared";
 
 type BladeInput = "slice-begin" | "slice-move" | "slice-end";
+export type FruitNinjaRemoteEvent = { type: string; [key: string]: unknown };
 
 export default class FruitNinjaMultiplayerDriver {
   private destroyed = false;
   private unsubscribe: (() => void) | null = null;
-  private onStateUpdate: ((state: FruitNinjaState) => void) | null = null;
+  private onStateUpdate: ((state: FruitNinjaState, events?: FruitNinjaRemoteEvent[]) => void) | null = null;
   private onGameOver: ((winner: WinnerInfo | null, state: FruitNinjaState) => void) | null = null;
   private clockOffset = 0;
   private lastMoveAt = 0;
@@ -15,7 +16,7 @@ export default class FruitNinjaMultiplayerDriver {
   private phase: FruitNinjaState["phase"] = "waiting";
   private completedMatchId: string | null = null;
 
-  private readonly mySeat: number | null;
+  private mySeat: number | null;
 
   constructor(mySeat: number | null, _names: string[]) { this.mySeat = mySeat; }
 
@@ -23,13 +24,32 @@ export default class FruitNinjaMultiplayerDriver {
     this.unsubscribe?.();
     this.unsubscribe = useMultiplayerStore.subscribe((state, prev) => {
       if (this.destroyed) return;
-      if (state.renderKey !== prev.renderKey || state.winner !== prev.winner ||
-          state.room?.status !== prev.room?.status || state.matchId !== prev.matchId) {
-        this.applyState(state.gameState as unknown as FruitNinjaState | null, state.winner);
+      if (state.mySeat !== prev.mySeat) {
+        this.mySeat = state.mySeat;
+      }
+      if (
+        state.gameState !== prev.gameState ||
+        state.renderKey !== prev.renderKey ||
+        state.winner !== prev.winner ||
+        state.room?.status !== prev.room?.status ||
+        state.matchId !== prev.matchId
+      ) {
+        this.applyState(
+          state.gameState as unknown as FruitNinjaState | null,
+          state.winner,
+          state.lastEvents as FruitNinjaRemoteEvent[] | undefined,
+        );
       }
     });
     const current = useMultiplayerStore.getState();
-    this.applyState(current.gameState as unknown as FruitNinjaState | null, current.winner);
+    if (current.mySeat !== undefined && this.mySeat === null) {
+      this.mySeat = current.mySeat;
+    }
+    this.applyState(
+      current.gameState as unknown as FruitNinjaState | null,
+      current.winner,
+      current.lastEvents as FruitNinjaRemoteEvent[] | undefined,
+    );
   }
 
   stop(): void {
@@ -38,16 +58,28 @@ export default class FruitNinjaMultiplayerDriver {
     this.unsubscribe = null;
   }
 
-  setOnStateUpdate(handler: (state: FruitNinjaState) => void): void { this.onStateUpdate = handler; }
-  setOnGameOver(handler: (winner: WinnerInfo | null, state: FruitNinjaState) => void): void { this.onGameOver = handler; }
+  setOnStateUpdate(handler: (state: FruitNinjaState, events?: FruitNinjaRemoteEvent[]) => void): void {
+    this.onStateUpdate = handler;
+  }
+  setOnGameOver(handler: (winner: WinnerInfo | null, state: FruitNinjaState) => void): void {
+    this.onGameOver = handler;
+  }
 
-  applyState(state: FruitNinjaState | null, winner: WinnerInfo | null): void {
+  applyState(
+    state: FruitNinjaState | null,
+    winner: WinnerInfo | null,
+    events?: FruitNinjaRemoteEvent[],
+  ): void {
     if (!state || this.destroyed) return;
-    const matchId = useMultiplayerStore.getState().matchId;
+    const store = useMultiplayerStore.getState();
+    const matchId = store.matchId;
+    if (store.mySeat !== undefined && store.mySeat !== null) {
+      this.mySeat = store.mySeat;
+    }
     this.inputMatchId = matchId;
     this.phase = state.phase;
     if (typeof state.serverTimeMs === "number") this.clockOffset = state.serverTimeMs - Date.now();
-    this.onStateUpdate?.(state);
+    this.onStateUpdate?.(state, events);
     if ((state.finished || winner) && matchId && this.completedMatchId !== matchId) {
       this.completedMatchId = matchId;
       this.onGameOver?.(winner, state);

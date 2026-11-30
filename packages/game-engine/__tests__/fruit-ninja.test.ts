@@ -1,5 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { FruitNinjaEngine, COUNTDOWN_MS, MATCH_DURATION_MS, MAX_LIVES } from "..";
+import {
+  FruitNinjaEngine,
+  FruitNinjaResultAdapter,
+  FruitNinjaValidator,
+  COUNTDOWN_MS,
+  FIELD_HEIGHT,
+  GRAVITY,
+  MATCH_DURATION_MS,
+  MAX_LIVES,
+} from "..";
 import type { FruitNinjaAction, FruitNinjaState, Target } from "..";
 
 const players = [
@@ -421,6 +430,108 @@ describe("FruitNinjaEngine match resolution", () => {
     const res = eng.apply({ type: "resign" }, 1);
     expect(res.ok).toBe(true);
     expect(res.state.finished).toBe(true);
+    expect(res.state.phase).toBe("finished");
+    expect(res.state.endReason).toBe("resignation");
+    expect(res.state.winnerSeat).toBe(0);
     expect(res.state.winnerSeats).toEqual([0]);
+    expect(res.state.matchStartedAtMs).toBeNull();
+  });
+
+  it("launches targets in a full visible arc and does not expire them mid-air", () => {
+    const { eng, clock } = setup();
+    startPlaying(eng, clock);
+    const tg = eng.state.targets[0]!;
+    expect(tg).toBeDefined();
+
+    // Apex occurs at t = |vy| / GRAVITY; must peak cleanly in the upper playfield
+    const tApex = Math.abs(tg.vy) / GRAVITY;
+    const apexY = (tg.originY ?? tg.y) + tg.vy * tApex + 0.5 * GRAVITY * tApex * tApex;
+    expect(apexY).toBeGreaterThanOrEqual(80);
+    expect(apexY).toBeLessThanOrEqual(250);
+
+    // At expiresAt, target must have fallen back below the bottom of the playfield
+    const dtExpire = (tg.expiresAt - tg.spawnTime) / 1000;
+    const expireY = (tg.originY ?? tg.y) + tg.vy * dtExpire + 0.5 * GRAVITY * dtExpire * dtExpire;
+    expect(expireY).toBeGreaterThan(FIELD_HEIGHT + 40);
+  });
+
+  it("holds match clock during countdown, accounts for countdown in deadline, and respects custom matchTimer", () => {
+    const clock = makeClock(10_000);
+    const eng = new FruitNinjaEngine(players, () => 0.5, {
+      now: clock.now,
+      matchTimer: { matchDurationMs: 45_000, warningThresholdMs: 10_000 },
+    });
+
+    // MatchManager calls startMatchClock() before countdown finishes — must not prematurely start clock
+    eng.startMatchClock();
+    expect(eng.state.matchStartedAtMs).toBeNull();
+    expect(eng.currentMatchDeadline).toBe(10_000 + COUNTDOWN_MS + 45_000);
+
+    eng.tick(); // waiting -> countdown (ends at 13_000)
+    clock.advance(2_000); // now = 12_000 (still in countdown)
+    const duringCountdown = eng.serialize();
+    expect(duringCountdown.matchRemainingMs).toBe(45_000);
+
+    clock.advance(1_000); // now = 13_000 -> playing
+    eng.tick();
+    expect(eng.state.phase).toBe("playing");
+    expect(eng.state.matchStartedAtMs).toBe(13_000);
+    expect(eng.currentMatchDeadline).toBe(13_000 + 45_000);
+
+    clock.advance(45_000); // custom 45s duration ends cleanly
+    const finished = eng.tick();
+    expect(finished.finished).toBe(true);
+    expect(finished.state.endReason).toBe("timer_expired");
+  });
+
+  it("prunes targets resolved by all seats on next tick without charging misses", () => {
+    const { eng, clock } = setup();
+    startPlaying(eng, clock);
+    silenceSpawns(eng);
+    const t = clock.now();
+    eng.state.targets.push(manualTarget(99, t, "apple", 400, 300));
+
+    sliceAt(eng, 0, t + 50, [[400, 300]]);
+    sliceAt(eng, 1, t + 60, [[400, 300]]);
+    expect(eng.state.targets[0]?.slicedBy).toEqual([0, 1]);
+
+    clock.advance(100);
+    const tickRes = eng.tick();
+    expect(eng.state.targets).toHaveLength(0);
+    expect(tickRes.events.some((e) => e.type === "target-missed")).toBe(false);
+    expect(eng.state.players.map((p) => p.lives)).toEqual([MAX_LIVES, MAX_LIVES]);
+  });
+
+  it("FruitNinjaResultAdapter resolves reversed players by seat and validates loser", () => {
+    const adapter = new FruitNinjaResultAdapter();
+    const state = {
+      players: [
+        { seat: 1, score: 80 },
+        { seat: 0, score: 30 },
+      ],
+    };
+    expect(adapter.getCurrentScore(state as any, 0)).toBe(30);
+    expect(adapter.getCurrentScore(state as any, 1)).toBe(80);
+
+    const participants = [
+      { userId: "u0", seat: 0 },
+      { userId: "u1", seat: 1 },
+    ];
+    expect(
+      adapter.validateFinalResult(state as any, participants, {
+        winner: "u1",
+        loser: "stranger",
+      } as any).valid,
+    ).toBe(false);
+  });
+
+  it("FruitNinjaValidator accepts valid blade samples and rejects forged outcome actions or OOB coords", () => {
+    const validator = new FruitNinjaValidator();
+    const now = Date.now();
+    expect(validator.validateAction({}, { type: "slice-begin", x: 400, y: 250, time: now }, "u0", now).valid).toBe(true);
+    expect(validator.validateAction({}, { type: "slice-move", x: 9999, y: 250, time: now }, "u0", now).valid).toBe(false);
+    expect(validator.validateAction({}, { type: "slice-end", x: Number.NaN, y: 250, time: now }, "u0", now).valid).toBe(false);
+    expect(validator.validateAction({}, { type: "slice-fruit", points: 500 }, "u0", now).valid).toBe(false);
+    expect(validator.validateAction({}, { type: "bomb-hit" }, "u0", now).valid).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Phaser from "phaser";
 import { FruitEvents } from "../phaser/events/FruitEvents";
-import { Trophy, Shield, XCircle, RotateCcw, Sparkles, Flame, Zap, Award, LogOut, Loader2 } from "lucide-react";
+import { Trophy, Shield, XCircle, RotateCcw, Flame, Zap, Award, LogOut, Loader2 } from "lucide-react";
 import { useMultiplayerStore, type WinnerInfo } from "../../../store/multiplayerStore";
 import type { FruitStats } from "../phaser/types/fruit.types";
 import type { FruitNinjaState } from "@gaming-hub/game-engine";
@@ -34,33 +34,42 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
   const requestRematch = useMultiplayerStore((s) => s.requestRematch);
   const acceptRematch = useMultiplayerStore((s) => s.acceptRematch);
 
-  // Listen to Phaser scene game over events
+  // Listen to Phaser scene game over events with targeted cleanup
   useEffect(() => {
     if (!game) return;
 
     let scene: Phaser.Scene | null = null;
-    const timer = setInterval(() => {
-      scene = game.scene.getScene("FruitNinjaScene");
-      if (scene) {
-        clearInterval(timer);
-
-        const handleGameOver = (payload: { stats: FruitStats; winner?: WinnerInfo | null; endReason?: string }) => {
-          const stats = payload?.stats || { score: 0, combosCount: 0, slicedCount: 0, bombsHit: 0, missedCount: 0 };
-          setLocalStats(stats);
-          if (payload?.endReason) {
-            setLocalEndReason(payload.endReason);
-          }
-          setIsLocalGameOver(true);
-        };
-
-        scene.events.on(FruitEvents.GAME_OVER, handleGameOver);
+    const handleGameOver = (payload: { stats: FruitStats; winner?: WinnerInfo | null; endReason?: string }) => {
+      const stats = payload?.stats || { score: 0, combosCount: 0, slicedCount: 0, bombsHit: 0, missedCount: 0 };
+      setLocalStats(stats);
+      if (payload?.endReason) {
+        setLocalEndReason(payload.endReason);
       }
-    }, 100);
+      setIsLocalGameOver(true);
+    };
+
+    const attach = (): boolean => {
+      const found = game.scene?.getScene?.("FruitNinjaScene");
+      if (!found) return false;
+      scene = found;
+      scene.events.on(FruitEvents.GAME_OVER, handleGameOver);
+      return true;
+    };
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (!attach()) {
+      timer = setInterval(() => {
+        if (attach() && timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+      }, 100);
+    }
 
     return () => {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       if (scene) {
-        scene.events.off(FruitEvents.GAME_OVER);
+        scene.events.off(FruitEvents.GAME_OVER, handleGameOver);
       }
     };
   }, [game, isMultiplayer]);
@@ -85,9 +94,17 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
   // Single-player resolution
   if (!isMultiplayer) {
     const stats = localStats || { score: 0, combosCount: 0, slicedCount: 0, bombsHit: 0, missedCount: 0 };
-    const isWin = stats.score > 0;
-    const title = stats.bombsHit > 0 ? "BOMB HIT!" : "TIME'S UP!";
-    const subtitle = stats.score > 100 ? "Incredible Slicing!" : "Great Effort!";
+    const hitBomb = localEndReason === "bomb_hit" || stats.bombsHit > 0;
+    const outOfLives = !hitBomb && localEndReason === "out_of_lives";
+    const isWin = !hitBomb && !outOfLives && stats.score > 0;
+    const title = hitBomb ? "BOMB HIT!" : outOfLives ? "OUT OF LIVES!" : "TIME'S UP!";
+    const subtitle = hitBomb
+      ? "Watch Out For Bombs!"
+      : outOfLives
+        ? "All 3 Lives Lost!"
+        : stats.score > 100
+          ? "Incredible Slicing!"
+          : "Great Effort!";
 
     return (
       <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-300 select-none overflow-y-auto">
@@ -159,13 +176,6 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
             </div>
           </div>
 
-          {stats.score > 0 && (
-            <div className="w-full py-2.5 px-3 bg-amber-500/10 border border-amber-500/30 rounded-xl font-bold text-xs text-amber-400 mb-4 flex items-center justify-center gap-2 shadow-sm">
-              <Sparkles className="w-4 h-4 animate-pulse" />
-              <span>+50 Coins Practice Reward Claimed!</span>
-            </div>
-          )}
-
           <div className="flex flex-col gap-2.5 w-full">
             <button
               onClick={() => {
@@ -200,42 +210,78 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
 
   // Check if resolution is known
   const hasFinished = Boolean(gameState?.finished || winner || (winnerSeats.length > 0));
-  const isWin = mySeat !== null && winnerSeats.includes(mySeat);
+  const isSpectator = mySeat === null;
+  const isWin = !isSpectator && winnerSeats.includes(mySeat);
   const isDraw = hasFinished && (winnerSeats.length === 0 || winnerSeats.length > 1);
 
+  const seatName = (seat: number) =>
+    room?.players?.find((p) => p.seat === seat)?.displayName ??
+    gameState?.players?.find((p) => p.seat === seat)?.name ??
+    `Player ${seat + 1}`;
+
   // Scores
-  const p0Score = gameState?.scores?.[0] ?? gameState?.players?.[0]?.score ?? (mySeat === 0 ? (localStats?.score ?? 0) : 0);
-  const p1Score = gameState?.scores?.[1] ?? gameState?.players?.[1]?.score ?? (mySeat === 1 ? (localStats?.score ?? 0) : 0);
+  const p0Score =
+    gameState?.scores?.[0] ??
+    gameState?.players?.find((p) => p.seat === 0)?.score ??
+    (mySeat === 0 ? (localStats?.score ?? 0) : 0);
+  const p1Score =
+    gameState?.scores?.[1] ??
+    gameState?.players?.find((p) => p.seat === 1)?.score ??
+    (mySeat === 1 ? (localStats?.score ?? 0) : 0);
   const myScore = mySeat === 1 ? p1Score : p0Score;
   const oppScore = mySeat === 1 ? p0Score : p1Score;
+  const winnerSeat = winnerSeats[0];
+  const winnerName = winnerSeat !== undefined ? seatName(winnerSeat) : "Winner";
+  const loserName = winnerSeat !== undefined ? seatName(winnerSeat === 0 ? 1 : 0) : "Opponent";
 
   // Title calculation
   let title = "MATCH ENDED";
   if (hasFinished) {
-    if (isWin) title = "VICTORY!";
-    else if (isDraw) title = "MATCH DRAW";
+    if (isDraw) title = "MATCH DRAW";
+    else if (isSpectator) title = `${winnerName} WINS!`;
+    else if (isWin) title = "VICTORY!";
     else title = "DEFEAT";
   }
 
   // Subtitle calculation
   let subtitle = "Calculating final score...";
   if (endReason === "bomb_elimination") {
-    subtitle = isWin ? "Opponent Hit A Bomb!" : "You Sliced A Bomb!";
+    subtitle = isSpectator
+      ? `${loserName} Sliced A Bomb!`
+      : isWin
+        ? "Opponent Hit A Bomb!"
+        : "You Sliced A Bomb!";
   } else if (endReason === "player_eliminated") {
-    subtitle = isWin ? "Opponent Lost All Lives!" : "You Ran Out Of Lives!";
+    subtitle = isSpectator
+      ? isDraw
+        ? "Both Players Ran Out Of Lives!"
+        : `${loserName} Ran Out Of Lives!`
+      : isWin
+        ? "Opponent Lost All Lives!"
+        : isDraw
+          ? "Both Players Ran Out Of Lives!"
+          : "You Ran Out Of Lives!";
   } else if (endReason === "timer_expired") {
-    subtitle = isWin
-      ? `Time's Up! Higher Score (${myScore} vs ${oppScore})`
-      : isDraw
-        ? `Time's Up! Equal Scores (${myScore} pts)`
-        : `Time's Up! Lower Score (${myScore} vs ${oppScore})`;
-  } else if (endReason === "resignation") {
-    subtitle = isWin ? "Opponent Resigned!" : "You Resigned";
+    subtitle = isDraw
+      ? `Time's Up! Equal Scores (${myScore} pts)`
+      : isSpectator
+        ? `Time's Up! (${p0Score} vs ${p1Score})`
+        : isWin
+          ? `Time's Up! Higher Score (${myScore} vs ${oppScore})`
+          : `Time's Up! Lower Score (${myScore} vs ${oppScore})`;
+  } else if (endReason === "resignation" || endReason === "resign") {
+    subtitle = isSpectator
+      ? `${loserName} Resigned!`
+      : isWin
+        ? "Opponent Resigned!"
+        : "You Resigned";
   } else if (hasFinished) {
-    if (isWin) {
-      subtitle = oppScore > 0 ? `You Won (${myScore} vs ${oppScore})` : "Highest Score Wins!";
-    } else if (isDraw) {
+    if (isDraw) {
       subtitle = `Equal Scores (${myScore} pts)`;
+    } else if (isSpectator) {
+      subtitle = `Final Score (${p0Score} vs ${p1Score})`;
+    } else if (isWin) {
+      subtitle = oppScore > 0 ? `You Won (${myScore} vs ${oppScore})` : "Highest Score Wins!";
     } else {
       subtitle = oppScore > 0 ? `Opponent Won (${oppScore} vs ${myScore})` : "Better Luck Next Time!";
     }
@@ -261,7 +307,7 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-300 select-none overflow-y-auto">
       <div className={`pointer-events-none absolute w-96 h-96 rounded-full blur-3xl opacity-40 ${
-        isWin ? "bg-amber-500" : isDraw ? "bg-sky-500" : "bg-rose-600"
+        isWin || (isSpectator && !isDraw) ? "bg-amber-500" : isDraw ? "bg-sky-500" : "bg-rose-600"
       }`} />
 
       <div className={`
@@ -269,19 +315,19 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
         bg-slate-900/98 backdrop-blur-2xl max-h-[92vh] overflow-y-auto custom-scrollbar
         border-2 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.9)]
         transform animate-in zoom-in-95 duration-200
-        ${isWin ? "border-amber-500/60 shadow-amber-500/20" : isDraw ? "border-sky-500/60 shadow-sky-500/20" : "border-rose-500/60 shadow-rose-500/20"}
+        ${isWin || (isSpectator && !isDraw) ? "border-amber-500/60 shadow-amber-500/20" : isDraw ? "border-sky-500/60 shadow-sky-500/20" : "border-rose-500/60 shadow-rose-500/20"}
       `}>
         {/* Top Header Badge */}
         <div className={`
           w-16 h-16 rounded-2xl flex items-center justify-center border-2 mb-3 shadow-lg transform -translate-y-2
-          ${isWin
+          ${isWin || (isSpectator && !isDraw)
             ? "bg-gradient-to-tr from-amber-500/30 to-amber-400/10 border-amber-500/70 shadow-amber-500/30 animate-bounce"
             : isDraw
               ? "bg-gradient-to-tr from-sky-500/30 to-sky-400/10 border-sky-500/70 shadow-sky-500/30"
               : "bg-gradient-to-tr from-rose-500/30 to-rose-400/10 border-rose-500/70 shadow-rose-500/30"
           }
         `}>
-          {isWin ? (
+          {isWin || (isSpectator && !isDraw) ? (
             <Trophy className="w-9 h-9 text-amber-400" />
           ) : isDraw ? (
             <Shield className="w-9 h-9 text-sky-400" />
@@ -293,7 +339,7 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
         {/* Title & Subtitle */}
         <h2 className={`
           text-2xl sm:text-3xl font-black tracking-wider uppercase text-center
-          ${isWin ? "text-amber-400 drop-shadow-[0_0_15px_rgba(245,158,11,0.5)]" : isDraw ? "text-sky-400" : "text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]"}
+          ${isWin || (isSpectator && !isDraw) ? "text-amber-400 drop-shadow-[0_0_15px_rgba(245,158,11,0.5)]" : isDraw ? "text-sky-400" : "text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]"}
         `}>
           {title}
         </h2>
@@ -303,26 +349,30 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
 
         {/* Score Comparison Grid */}
         <div className="grid grid-cols-2 gap-2.5 w-full mb-4">
-          {/* Your Score */}
+          {/* Your Score / Player 1 */}
           <div className={`p-3 rounded-2xl border flex flex-col justify-between ${
             isWin ? "bg-amber-500/10 border-amber-500/30" : "bg-slate-950/70 border-slate-800"
           }`}>
             <div className="flex items-center gap-1.5 mb-1">
               <Award className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Your Score</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                {isSpectator ? seatName(0) : "Your Score"}
+              </span>
             </div>
             <span className="text-xl font-black font-mono text-white">
               {myScore.toLocaleString()}
             </span>
           </div>
 
-          {/* Opponent Score */}
+          {/* Opponent Score / Player 2 */}
           <div className={`p-3 rounded-2xl border flex flex-col justify-between ${
-            !isWin && !isDraw ? "bg-rose-500/10 border-rose-500/30" : "bg-slate-950/70 border-slate-800"
+            !isWin && !isDraw && !isSpectator ? "bg-rose-500/10 border-rose-500/30" : "bg-slate-950/70 border-slate-800"
           }`}>
             <div className="flex items-center gap-1.5 mb-1">
               <Award className="w-3.5 h-3.5 text-slate-400" />
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Opponent</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                {isSpectator ? seatName(1) : "Opponent"}
+              </span>
             </div>
             <span className="text-xl font-black font-mono text-slate-300">
               {oppScore.toLocaleString()}
@@ -354,33 +404,35 @@ export const FruitNinjaOverlays: React.FC<FruitNinjaOverlaysProps> = ({
 
         {/* Action Buttons */}
         <div className="flex flex-col gap-2.5 w-full">
-          <button
-            onClick={handleRematchAction}
-            disabled={isRematchRequestedByMe}
-            className={`
-              w-full py-3.5 font-black text-xs rounded-xl shadow-lg transform transition-all tracking-wider uppercase flex items-center justify-center gap-2
-              ${isRematchRequestedByMe
-                ? "bg-slate-800 text-slate-400 cursor-not-allowed border border-slate-700"
-                : isRematchRequestedByOpponent
-                  ? "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-emerald-500/30 hover:scale-[1.02] active:scale-[0.98]"
-                  : "bg-gradient-to-r from-amber-500 via-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-amber-500/30 hover:scale-[1.02] active:scale-[0.98]"
-              }
-            `}
-          >
-            {isRematchRequestedByMe ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" /> Rematch Requested...
-              </>
-            ) : isRematchRequestedByOpponent ? (
-              <>
-                <RotateCcw className="w-4 h-4 animate-spin" /> Accept Rematch!
-              </>
-            ) : (
-              <>
-                <RotateCcw className="w-4 h-4" /> Request Rematch
-              </>
-            )}
-          </button>
+          {!isSpectator && (
+            <button
+              onClick={handleRematchAction}
+              disabled={isRematchRequestedByMe}
+              className={`
+                w-full py-3.5 font-black text-xs rounded-xl shadow-lg transform transition-all tracking-wider uppercase flex items-center justify-center gap-2
+                ${isRematchRequestedByMe
+                  ? "bg-slate-800 text-slate-400 cursor-not-allowed border border-slate-700"
+                  : isRematchRequestedByOpponent
+                    ? "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-emerald-500/30 hover:scale-[1.02] active:scale-[0.98]"
+                    : "bg-gradient-to-r from-amber-500 via-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-amber-500/30 hover:scale-[1.02] active:scale-[0.98]"
+                }
+              `}
+            >
+              {isRematchRequestedByMe ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> Rematch Requested...
+                </>
+              ) : isRematchRequestedByOpponent ? (
+                <>
+                  <RotateCcw className="w-4 h-4 animate-spin" /> Accept Rematch!
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="w-4 h-4" /> Request Rematch
+                </>
+              )}
+            </button>
+          )}
 
           <button
             onClick={handleExitMatch}

@@ -24,7 +24,10 @@ export class FruitNinjaResultAdapter implements IGameResultAdapter {
   public getCurrentScore(state: JsonObject, seat: number): number {
     const s = state as any;
     if (s.scores && s.scores[seat] !== undefined) return Number(s.scores[seat]) || 0;
-    if (s.players && s.players[seat]?.score !== undefined) return Number(s.players[seat].score) || 0;
+    const entry = Array.isArray(s.players)
+      ? s.players.find((p: any) => p?.seat === seat)
+      : s.players?.[seat];
+    if (entry?.score !== undefined) return Number(entry.score) || 0;
     return 0;
   }
 
@@ -81,6 +84,9 @@ export class FruitNinjaResultAdapter implements IGameResultAdapter {
 
     if (proposedResult.winner && !playerIds.has(proposedResult.winner)) {
       return { valid: false, reason: `Winner ${proposedResult.winner} is not a valid participant` };
+    }
+    if (proposedResult.loser && !playerIds.has(proposedResult.loser)) {
+      return { valid: false, reason: `Loser ${proposedResult.loser} is not a valid participant` };
     }
     return { valid: true };
   }

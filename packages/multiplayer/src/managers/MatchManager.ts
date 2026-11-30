@@ -135,6 +135,13 @@ export class MatchManager {
         if (hasEvents || shouldBroadcast || result.state?.finished) {
           await this.framework.syncManager.broadcastGameState(room, result.events ?? []);
         }
+        if (
+          room.config.gameId === "fruit-ninja" &&
+          !result.state?.finished &&
+          (result.events ?? []).some((e: { type?: string }) => e.type === "match-start")
+        ) {
+          this.scheduleClockCheck(room);
+        }
         if (result.state?.finished) {
           this.stopPhysicsLoop(matchId);
           await this.finishMatch(room, result);

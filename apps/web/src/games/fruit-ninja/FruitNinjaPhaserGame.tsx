@@ -10,6 +10,8 @@ interface FruitNinjaPhaserProps {
   isMultiplayer?: boolean;
   onBack: () => void;
   onReplay: () => void;
+  onSceneReady?: (scene: FruitNinjaScene) => void;
+  onGameOver?: (isOver: boolean) => void;
 }
 
 export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
@@ -17,6 +19,8 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
   isMultiplayer = false,
   onBack,
   onReplay,
+  onSceneReady,
+  onGameOver,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [gameInstance, setGameInstance] = useState<Phaser.Game | null>(null);
@@ -27,6 +31,11 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
   });
 
   const stageWidthRef = useRef<number>(FRUIT_NINJA_VISUAL_CONFIG.stageWidth);
+  const stageHeightRef = useRef<number>(FRUIT_NINJA_VISUAL_CONFIG.stageHeight);
+  const onSceneReadyRef = useRef(onSceneReady);
+  const onGameOverRef = useRef(onGameOver);
+  onSceneReadyRef.current = onSceneReady;
+  onGameOverRef.current = onGameOver;
 
   useEffect(() => {
     const handleResize = () => {
@@ -38,7 +47,7 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("orientationchange", handleResize);
     };
-  }, [gameInstance]);
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -48,13 +57,15 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
     const shortDim = Math.min(window.innerWidth, window.innerHeight);
     const aspect = shortDim > 0 ? longDim / shortDim : 16 / 10;
 
-    // Dynamically size stageWidth on mobile to fill the entire phone screen aspect ratio
+    // Canonical 800x500 (8:5) desktop stage matches FIELD_WIDTH x FIELD_HEIGHT & CSS aspect-[8/5].
+    // Mobile scales stageWidth cleanly from the 500px canonical height to fill the phone viewport.
+    const stageHeight = FRUIT_NINJA_VISUAL_CONFIG.stageHeight; // 500
     const stageWidth = isMobile
-      ? Math.max(960, Math.round(600 * aspect))
-      : FRUIT_NINJA_VISUAL_CONFIG.stageWidth; // 960 on desktop PC
-    const stageHeight = 600;
+      ? Math.max(FRUIT_NINJA_VISUAL_CONFIG.stageWidth, Math.round(stageHeight * aspect))
+      : FRUIT_NINJA_VISUAL_CONFIG.stageWidth; // 800 on desktop PC
 
     stageWidthRef.current = stageWidth;
+    stageHeightRef.current = stageHeight;
 
     const config: Phaser.Types.Core.GameConfig = {
       type: Phaser.AUTO,
@@ -63,7 +74,7 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
       parent: containerRef.current,
       backgroundColor: "#23140a",
       scale: {
-        mode: isMobile ? Phaser.Scale.NONE : Phaser.Scale.FIT,
+        mode: isMobilePortrait ? Phaser.Scale.NONE : Phaser.Scale.FIT,
         autoCenter: isMobilePortrait ? Phaser.Scale.NO_CENTER : Phaser.Scale.CENTER_BOTH,
       },
       scene: [FruitNinjaScene],
@@ -81,6 +92,8 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
     game.registry.set("mode", mode);
     game.registry.set("isMultiplayer", isMultiplayer);
     game.registry.set("isMobilePortrait", isMobilePortrait);
+    game.registry.set("onSceneReady", (scene: FruitNinjaScene) => onSceneReadyRef.current?.(scene));
+    game.registry.set("onGameOver", (isOver: boolean) => onGameOverRef.current?.(isOver));
 
     return () => {
       game.destroy(true);
@@ -120,13 +133,14 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
     if (!scene) return;
 
     const stageWidth = stageWidthRef.current;
+    const stageHeight = stageHeightRef.current;
 
     for (let i = 0; i < e.touches.length; i++) {
       const touch = e.touches[i]!;
       const relX = (touch.clientY - rect.top) / rect.height;
       const relY = (rect.right - touch.clientX) / rect.width;
       const gameX = Math.max(0, Math.min(stageWidth, relX * stageWidth));
-      const gameY = Math.max(0, Math.min(600, relY * 600));
+      const gameY = Math.max(0, Math.min(stageHeight, relY * stageHeight));
       scene.startCustomSlice(gameX, gameY);
     }
   };
@@ -142,13 +156,14 @@ export const FruitNinjaPhaserGame: React.FC<FruitNinjaPhaserProps> = ({
     if (!scene) return;
 
     const stageWidth = stageWidthRef.current;
+    const stageHeight = stageHeightRef.current;
 
     for (let i = 0; i < e.touches.length; i++) {
       const touch = e.touches[i]!;
       const relX = (touch.clientY - rect.top) / rect.height;
       const relY = (rect.right - touch.clientX) / rect.width;
       const gameX = Math.max(0, Math.min(stageWidth, relX * stageWidth));
-      const gameY = Math.max(0, Math.min(600, relY * 600));
+      const gameY = Math.max(0, Math.min(stageHeight, relY * stageHeight));
       scene.handleCustomSlice(gameX, gameY);
     }
   };

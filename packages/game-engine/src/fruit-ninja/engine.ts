@@ -1,13 +1,12 @@
 import type { EngineActionResult, EngineEvent, EnginePlayer, RandomSource } from "../types";
 import { MultiplayerGameEngine } from "../base/MultiplayerGameEngine";
-import type { BaseState } from "../base/MultiplayerGameEngine";
+import type { BaseState, PlayerAction } from "../base/MultiplayerGameEngine";
 import {
   COUNTDOWN_MS,
   COMBO_THRESHOLD,
   COMBO_WINDOW_MS,
   FIELD_HEIGHT,
   FIELD_WIDTH,
-  FLIGHT_TIME_MS,
   GRAVITY,
   MATCH_DURATION_MS,
   MAX_LIVES,
@@ -79,11 +78,13 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
       eliminated: false,
     }));
 
+    const matchDurationMs = this.matchTimerConfig?.matchDurationMs ?? MATCH_DURATION_MS;
+
     return {
       players,
       phase: "waiting",
       serverTimeMs: this.now(),
-      matchRemainingMs: MATCH_DURATION_MS,
+      matchRemainingMs: matchDurationMs,
       countdownEndsAtMs: null,
       targets: [],
       spawnQueue: [],
@@ -99,9 +100,38 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
 
   // ─── Clock ─────────────────────────────────────────────────────────────────
 
+  /**
+   * Do not start the play clock before the 3-second countdown completes;
+   * `tick()` anchors `matchStartedAtMs` when transitioning into `"playing"`.
+   */
+  override startMatchClock(): void {
+    const state = this.state;
+    if (!state.finished && state.phase === "playing" && state.matchStartedAtMs === null) {
+      this.startMatchTimer(state);
+    }
+  }
+
+  /**
+   * Deadline accounts for the countdown phase so MatchManager's clock check
+   * never ends the match 3 seconds early while the HUD still has time left.
+   */
+  override get currentMatchDeadline(): number | null {
+    const state = this.state;
+    if (!state.matchTimerConfig || state.finished || state.paused) return null;
+    if (state.phase === "playing") {
+      if (state.matchStartedAtMs === null) state.matchStartedAtMs = this.now();
+      return state.matchStartedAtMs + state.matchTimerConfig.matchDurationMs;
+    }
+    const playStart = state.countdownEndsAtMs ?? (this.now() + COUNTDOWN_MS);
+    return playStart + state.matchTimerConfig.matchDurationMs;
+  }
+
   override serialize(): import("@gaming-hub/shared").JsonObject {
-    const copy = this.serializeWithLiveTimers(this.state) as unknown as { serverTimeMs?: number };
+    const copy = this.serializeWithLiveTimers(this.state) as unknown as FruitNinjaState;
     copy.serverTimeMs = this.now();
+    if (copy.phase !== "playing" && !copy.finished) {
+      copy.matchRemainingMs = copy.matchTimerConfig?.matchDurationMs ?? MATCH_DURATION_MS;
+    }
     return copy as unknown as import("@gaming-hub/shared").JsonObject;
   }
 
@@ -153,14 +183,20 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
       if (now < (state.countdownEndsAtMs ?? Infinity)) {
         next = state;
       } else {
+        const durationMs = state.matchTimerConfig?.matchDurationMs ?? MATCH_DURATION_MS;
         next = this.cloneState(state);
         next.phase = "playing";
+        next.countdownEndsAtMs = null;
         next.matchStartedAtMs = now;
-        events.push({ type: "match-start", matchDurationMs: MATCH_DURATION_MS, matchStartedAtMs: now });
+        next.matchRemainingMs = durationMs;
+        events.push({ type: "match-start", matchDurationMs: durationMs, matchStartedAtMs: now });
       }
     } else {
       next = this.cloneState(state);
-      const deadline = (next.matchStartedAtMs ?? now) + MATCH_DURATION_MS;
+      const durationMs = next.matchTimerConfig?.matchDurationMs ?? MATCH_DURATION_MS;
+      const startMs = next.matchStartedAtMs ?? now;
+      const deadline = startMs + durationMs;
+      next.matchRemainingMs = Math.max(0, deadline - now);
       if (now >= deadline) {
         const result = this.resolveByTimer(next);
         this.writeState(result.state);
@@ -196,9 +232,13 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
     if (state.lastWaveAtMs !== null && now - state.lastWaveAtMs < delay) return;
     state.lastWaveAtMs = now;
 
-    // Enforce max active targets limit of 5
-    const currentActive = state.targets.filter((t) => !t.sliced).length + state.spawnQueue.length;
+    // Enforce max active targets limit of 5 (only targets still live for at least one seat)
+    const activeTargets = state.targets.filter((t) =>
+      this.players.some((p) => !t.slicedBy.includes(p.seat) && !t.missedBy.includes(p.seat)),
+    ).length;
     const maxActive = 5;
+    // Also guard total tracked targets so simultaneous slices never exceed the cap
+    const currentActive = Math.max(activeTargets, state.targets.length) + state.spawnQueue.length;
     if (currentActive >= maxActive) return;
 
     let maxWaveFruits = 1;
@@ -238,14 +278,25 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
 
   private createTarget(state: FruitNinjaState, entry: SpawnEntry, events: EngineEvent[]): void {
     const leading = Math.max(state.scores[0] ?? 0, state.scores[1] ?? 0);
-    const velMult = Math.min(1.4, 1 + leading / 500);
+    // Higher leading scores launch slightly flatter, faster arcs while still peaking visibly inside the arena
+    const heightTighten = Math.min(45, Math.floor(leading / 10));
 
     const x = this.randomInt(100, FIELD_WIDTH - 100);
     const y = FIELD_HEIGHT + 40;
-    const targetX = FIELD_WIDTH / 2 + this.randomInt(-150, 150);
-    const flightTimeS = FLIGHT_TIME_MS / 1000 / velMult;
-    const vx = (targetX - x) / flightTimeS;
-    const vy = (-GRAVITY * (flightTimeS * 0.5) - this.randomInt(20, 80)) * velMult;
+    const targetX = FIELD_WIDTH / 2 + this.randomInt(-160, 160);
+    const minApexY = 95 + Math.floor(heightTighten * 0.5);
+    const maxApexY = 195 + heightTighten;
+    const targetApexY = this.randomInt(minApexY, maxApexY);
+    const riseDistance = y - targetApexY;
+
+    // Exact upward velocity to peak at targetApexY under GRAVITY
+    const vy = -Math.sqrt(2 * GRAVITY * riseDistance);
+    const timeToApexS = Math.abs(vy) / GRAVITY;
+    const fullArcS = timeToApexS * 2;
+    const vx = (targetX - x) / fullArcS;
+
+    // Expire only after the target has fallen cleanly past the bottom edge (y > FIELD_HEIGHT + 100)
+    const fallPastBottomS = fullArcS + 0.14;
 
     const target: Target = {
       id: state.nextTargetId++,
@@ -257,7 +308,7 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
       rotation: 0,
       spin: this.randomInt(-160, 160),
       spawnTime: entry.spawnTime,
-      expiresAt: entry.spawnTime + flightTimeS * 1000,
+      expiresAt: entry.spawnTime + Math.round(fallPastBottomS * 1000),
       slicedBy: [],
       missedBy: [],
       points: FRUIT_POINTS[entry.type],
@@ -299,6 +350,16 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
     const remaining: Target[] = [];
 
     for (const tg of state.targets) {
+      // Once every seat has already sliced or missed this target, remove it on the next tick
+      // so it frees up active spawn slots (clients already received the slice broadcast).
+      const allResolved = this.players.every(
+        (p) => tg.slicedBy.includes(p.seat) || tg.missedBy.includes(p.seat),
+      );
+      if (allResolved) {
+        events.push({ type: "target-expired", targetId: tg.id });
+        continue;
+      }
+
       const expired = now >= tg.expiresAt || tg.y > FIELD_HEIGHT + 100;
       if (!expired) {
         remaining.push(tg);
@@ -313,7 +374,8 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
 
         if (!penalize) continue;
 
-        const p = state.players[seat];
+        const p = state.players.find((pl) => pl.seat === seat);
+        if (!p) continue;
         p.lives = Math.max(0, p.lives - 1);
         p.missedCount = (p.missedCount ?? 0) + 1;
         p.combos = 0;
@@ -338,12 +400,41 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
       state.endReason = "player_eliminated";
       state.winnerSeat = winnerSeats[0] ?? null;
       state.winnerSeats = winnerSeats;
+      state.turnStartedAtMs = null;
+      state.matchStartedAtMs = null;
       return true;
     }
     return false;
   }
 
   // ─── Actions (blade input) ─────────────────────────────────────────────────
+
+  protected override applyBaseAction(
+    action: PlayerAction,
+    seat: number,
+    state: FruitNinjaState,
+  ): EngineActionResult<FruitNinjaState> | null {
+    if (action.type === "resign") {
+      const next = this.cloneState(state);
+      const winnerSeat = this.players.find((p) => p.seat !== seat)?.seat ?? (seat === 0 ? 1 : 0);
+      next.finished = true;
+      next.gameOver = true;
+      next.phase = "finished";
+      next.endReason = "resignation";
+      next.winnerSeat = winnerSeat;
+      next.winnerSeats = [winnerSeat];
+      next.turnStartedAtMs = null;
+      next.matchStartedAtMs = null;
+      return {
+        ok: true,
+        state: next,
+        events: [{ type: "resign", seat, winner: winnerSeat, winnerSeats: [winnerSeat] }],
+        finished: true,
+        winnerSeats: [winnerSeat],
+      };
+    }
+    return super.applyBaseAction(action, seat, state);
+  }
 
   protected validateGameAction(action: FruitNinjaAction, seat: number, state: FruitNinjaState): string | null {
     if (state.finished) return "The match is finished";
@@ -352,13 +443,6 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
       case "miss-fruit":
       case "bomb-hit":
         return "Client outcomes are not accepted; send blade input";
-      case "resign":
-      case "draw-offer":
-      case "draw-accept":
-      case "draw-decline":
-      case "pause":
-      case "resume":
-        return null;
 
       case "slice-begin":
       case "slice-move":
@@ -397,18 +481,6 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
     });
 
     switch (action.type) {
-      case "resign": {
-        const winnerSeat = seat === 0 ? 1 : 0;
-        next.finished = true;
-        next.gameOver = true;
-        next.phase = "finished";
-        next.endReason = "resignation";
-        next.winnerSeat = winnerSeat;
-        next.winnerSeats = [winnerSeat];
-        events.push({ type: "resign", seat });
-        break;
-      }
-
       case "slice-begin": {
         // A previous un-ended sweep is finalized (safety net for dropped ends).
         if (next.blades[seat]) {
@@ -495,14 +567,20 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
 
       if (tg.type === "bomb") {
         tg.slicedBy.push(seat);
-        state.players[seat]!.bombsHit = (state.players[seat]!.bombsHit ?? 0) + 1;
-        const winnerSeat = seat === 0 ? 1 : 0;
+        const bombed = state.players.find((p) => p.seat === seat);
+        if (bombed) {
+          bombed.bombsHit = (bombed.bombsHit ?? 0) + 1;
+          bombed.eliminated = true;
+        }
+        const winnerSeat = this.players.find((p) => p.seat !== seat)?.seat ?? (seat === 0 ? 1 : 0);
         state.finished = true;
         state.gameOver = true;
         state.phase = "finished";
         state.endReason = "bomb_elimination";
         state.winnerSeat = winnerSeat;
         state.winnerSeats = [winnerSeat];
+        state.turnStartedAtMs = null;
+        state.matchStartedAtMs = null;
         events.push({ type: "bomb-hit", targetId: tg.id, seat, winnerSeat });
         events.push({ type: "target-expired", targetId: tg.id });
         return;
@@ -510,14 +588,15 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
 
       tg.slicedBy.push(seat);
 
+      const player = state.players.find((p) => p.seat === seat);
+      if (!player) continue;
+
       if (tg.type === "life") {
-        const player = state.players[seat];
         player.lives = Math.min(MAX_LIVES, player.lives + 1);
         events.push({ type: "life-gained", targetId: tg.id, seat, livesRemaining: player.lives });
         continue;
       }
 
-      const player = state.players[seat];
       state.scores[seat] = (state.scores[seat] ?? 0) + tg.points;
       player.score = state.scores[seat];
       player.slicedCount = (player.slicedCount ?? 0) + 1;

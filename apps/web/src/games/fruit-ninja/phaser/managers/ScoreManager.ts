@@ -23,7 +23,7 @@ export class ScoreManager {
     this.slicedCount++;
 
     let isCombo = false;
-    if (now - this.lastSliceTime < FRUIT_NINJA_VISUAL_CONFIG.combos.windowMs) {
+    if (this.lastSliceTime > 0 && now - this.lastSliceTime <= FRUIT_NINJA_VISUAL_CONFIG.combos.windowMs) {
       this.comboCount++;
       if (this.comboCount >= 3) {
         isCombo = true;

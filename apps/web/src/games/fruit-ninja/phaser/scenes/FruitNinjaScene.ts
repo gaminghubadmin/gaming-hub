@@ -8,7 +8,9 @@ import HUDManager from "../managers/HUDManager";
 import AudioManager from "../../../snake-ladder/phaser/managers/AudioManager";
 import { FruitEvents } from "../events/FruitEvents";
 import type { FruitDef } from "../types/fruit.types";
-import FruitNinjaMultiplayerDriver from "../managers/FruitNinjaMultiplayerDriver";
+import FruitNinjaMultiplayerDriver, {
+  type FruitNinjaRemoteEvent,
+} from "../managers/FruitNinjaMultiplayerDriver";
 import { useMultiplayerStore, type WinnerInfo } from "../../../../store/multiplayerStore";
 import { FIELD_WIDTH, FIELD_HEIGHT, type FruitNinjaState } from "@gaming-hub/game-engine";
 import { FRUIT_NINJA_VISUAL_CONFIG } from "../constants/fruitNinjaVisualConfig";
@@ -100,8 +102,8 @@ export default class FruitNinjaScene extends Phaser.Scene {
 
       this.multiplayerDriver = new FruitNinjaMultiplayerDriver(this.mySeat, names);
 
-      this.multiplayerDriver.setOnStateUpdate((state: FruitNinjaState) => {
-        this.applyMultiplayerState(state);
+      this.multiplayerDriver.setOnStateUpdate((state: FruitNinjaState, events?: FruitNinjaRemoteEvent[]) => {
+        this.applyMultiplayerState(state, events);
       });
 
       this.multiplayerDriver.setOnGameOver((winner, state) => {
@@ -112,18 +114,20 @@ export default class FruitNinjaScene extends Phaser.Scene {
         this.multiplayerDriver?.sendSlice(type, x * FIELD_WIDTH / this.scale.width,
           y * FIELD_HEIGHT / this.scale.height);
       });
+      this.hud.setSpectatorMode(this.mySeat === null);
       this.multiplayerDriver.start();
-
-      this.events.once("shutdown", () => {
-        this.multiplayerDriver?.stop();
-        if (this.spawnEvent) this.spawnEvent.destroy();
-        if (this.matchTimerEvent) this.matchTimerEvent.destroy();
-      });
     }
 
     this.events.once("shutdown", () => {
+      this.multiplayerDriver?.stop();
       this.clearAllSpawnTimers();
-      if (this.matchTimerEvent) this.matchTimerEvent.destroy();
+      if (this.matchTimerEvent) {
+        this.matchTimerEvent.destroy();
+        this.matchTimerEvent = undefined;
+      }
+      this.events.off(FruitEvents.FRUIT_SLICED);
+      this.events.off(FruitEvents.BOMB_EXPLODED);
+      this.events.off(FruitEvents.LIFE_LOST);
     });
 
     // 7. Event Bindings
@@ -137,10 +141,10 @@ export default class FruitNinjaScene extends Phaser.Scene {
       if (this.isMultiplayer) return;
       this.scoreManager.registerSlice(def);
 
-
-      // Combo Tracking
+      // Combo Tracking — matches ScoreManager's windowMs (300ms)
       const now = this.time.now;
-      if (now - this.lastSliceTime < 280) {
+      const comboWindow = FRUIT_NINJA_VISUAL_CONFIG.combos.windowMs;
+      if (this.lastSliceTime > 0 && now - this.lastSliceTime <= comboWindow) {
         this.comboCount++;
         this.sliceManager.setComboActive(true, this.comboCount);
       } else {
@@ -148,6 +152,7 @@ export default class FruitNinjaScene extends Phaser.Scene {
           const bonus = this.comboCount * 10;
           this.scoreManager.addPoints(bonus);
           this.hud.showCombo(this.comboCount, bonus);
+          this.audio.play("ladder");
           this.cameras.main.shake(120, 0.006 * Math.min(this.comboCount, 5));
         }
         this.comboCount = 1;
@@ -166,32 +171,51 @@ export default class FruitNinjaScene extends Phaser.Scene {
       this.comboCount = 0;
       this.sliceManager.setComboActive(false);
 
-      this.triggerGameOver();
+      this.triggerGameOver(null, undefined, "bomb_hit");
     });
 
     this.events.on(FruitEvents.LIFE_LOST, () => {
       if (this.isMultiplayer || this.mode === "zen" || this.gameOver) return;
 
+      this.audio.play("roll");
       this.scoreManager.registerMiss();
       this.comboCount = 0;
       this.sliceManager.setComboActive(false);
       this.lives--;
       this.hud.updateLives(this.lives);
 
-
       if (this.lives <= 0) {
-        this.triggerGameOver();
+        this.triggerGameOver(null, undefined, "out_of_lives");
       }
     });
 
-    // 8. Start with Cinematic 3-2-1 SLICE intro
-    this.hud.playStartIntro(() => {
-      if (this.isMultiplayer) return;
-      this.isStarted = true;
-      this.fruitManager.spawnFruit(1);
-      this.scheduleNextSpawn();
-      this.startTimer();
-    });
+    // Notify React wrapper that the scene is ready (avoids 100ms polling)
+    const onSceneReady = this.registry.get("onSceneReady");
+    if (typeof onSceneReady === "function") {
+      onSceneReady(this);
+    }
+
+    // 8. Start with Cinematic 3-2-1 SLICE intro in single-player;
+    // multiplayer uses the server-authoritative countdown state instead.
+    if (!this.isMultiplayer) {
+      this.hud.playStartIntro(() => {
+        if (this.gameOver) return;
+        this.isStarted = true;
+        this.fruitManager.spawnFruit(1);
+        this.scheduleNextSpawn();
+        this.startTimer();
+      });
+    }
+  }
+
+  public toggleAudioMute(): boolean {
+    if (!this.audio) return false;
+    this.audio.toggleMute();
+    return this.audio.isMuted();
+  }
+
+  public isAudioMuted(): boolean {
+    return this.audio ? this.audio.isMuted() : false;
   }
 
   /**
@@ -237,10 +261,7 @@ export default class FruitNinjaScene extends Phaser.Scene {
       }
     }
 
-    // 3. Warm Central Spotlight Vignette (Makes all fruit colors burst with contrast)
-    const haloGfx = this.add.graphics().setDepth(1);
-    haloGfx.fillStyle(0x854d0e, 0.18);
-    // Plank seams (vertical dojo floorboards)
+    // 3. Vertical dojo floorboards
     const plankCount = Math.max(6, Math.round(w / 80));
     const plankWidth = w / plankCount;
     g.lineStyle(1.5, 0x0f0703, 0.45);
@@ -272,7 +293,7 @@ export default class FruitNinjaScene extends Phaser.Scene {
         this.hud.updateTimer(this.matchTimeLeft);
 
         if (this.matchTimeLeft <= 0) {
-          this.triggerGameOver();
+          this.triggerGameOver(null, undefined, "time_up");
         }
       },
       loop: true,
@@ -327,6 +348,8 @@ export default class FruitNinjaScene extends Phaser.Scene {
         for (let i = 1; i < actualSpawnCount; i++) {
           const posX = spawnPositions[i];
           const timer = this.time.delayedCall(i * spawning.burstDelayMs, () => {
+            const idx = this.pendingBurstTimers.indexOf(timer);
+            if (idx !== -1) this.pendingBurstTimers.splice(idx, 1);
             if (!this.gameOver && this.isStarted) {
               if (this.fruitManager.getActiveFruitCount() < spawning.maxActiveFruits) {
                 this.fruitManager.spawnFruitAt(posX, velMult);
@@ -346,15 +369,17 @@ export default class FruitNinjaScene extends Phaser.Scene {
     if (this.isMultiplayer) { this.sliceManager.update(); return; }
 
     const now = this.time.now;
-    if (this.comboCount >= 3 && now - this.lastSliceTime > 300) {
+    const comboWindow = FRUIT_NINJA_VISUAL_CONFIG.combos.windowMs;
+    if (this.comboCount >= 3 && now - this.lastSliceTime > comboWindow) {
       const bonus = this.comboCount * 10;
       this.scoreManager.addPoints(bonus);
       this.hud.showCombo(this.comboCount, bonus);
+      this.audio.play("ladder");
       this.cameras.main.shake(120, 0.006 * Math.min(this.comboCount, 5));
       this.comboCount = 0;
       this.sliceManager.setComboActive(false);
       this.hud.updateScore(this.scoreManager.getScore());
-    } else if (now - this.lastSliceTime > 300) {
+    } else if (now - this.lastSliceTime > comboWindow) {
       this.comboCount = 0;
       this.sliceManager.setComboActive(false);
     }
@@ -363,8 +388,11 @@ export default class FruitNinjaScene extends Phaser.Scene {
     this.sliceManager.update();
   }
 
-  private applyMultiplayerState(state: FruitNinjaState): void {
+  private applyMultiplayerState(state: FruitNinjaState, events?: FruitNinjaRemoteEvent[]): void {
     const current = useMultiplayerStore.getState();
+    if (current.mySeat !== undefined && current.mySeat !== null && this.mySeat !== current.mySeat) {
+      this.mySeat = current.mySeat;
+    }
     const newMatch = Boolean(current.matchId && current.matchId !== this.activeMatchId);
     if (current.matchId) this.activeMatchId = current.matchId;
     // Only a new authoritative match may restart a completed scene.
@@ -373,19 +401,50 @@ export default class FruitNinjaScene extends Phaser.Scene {
     }
     if (this.gameOver) return;
     this.isStarted = state.phase === "playing";
+    this.hud.updateServerCountdown?.(state.phase, state.countdownEndsAtMs, state.serverTimeMs);
     this.fruitManager.syncAuthoritativeTargets(state, this.mySeat);
-    const player = state.players.find(p => p.seat === this.mySeat);
-    if (player) {
-      this.scoreManager.applyAuthoritativePlayer(player);
-      this.hud.updateScore(player.score);
-      this.lives = player.lives;
-      this.hud.updateLives(this.lives);
+
+    const isSpectator = this.mySeat === null;
+    this.hud.setSpectatorMode?.(isSpectator);
+
+    if (isSpectator) {
+      const p0 = state.players.find((p) => p.seat === 0);
+      const p1 = state.players.find((p) => p.seat === 1);
+      if (p0) this.hud.updateScore(p0.score);
+      if (p1) this.hud.updateOpponentScore(p1.score);
+    } else {
+      const player = state.players.find((p) => p.seat === this.mySeat);
+      if (player) {
+        this.scoreManager.applyAuthoritativePlayer(player);
+        this.hud.updateScore(player.score);
+        this.lives = player.lives;
+        this.hud.updateLives(this.lives);
+      }
+      const oppSeat = this.mySeat === 0 ? 1 : 0;
+      const oppPlayer = state.players.find((p) => p.seat === oppSeat);
+      if (oppPlayer) this.hud.updateOpponentScore(oppPlayer.score);
     }
+
     this.matchTimeLeft = Math.ceil((state.matchRemainingMs ?? 60000) / 1000);
     this.hud.updateTimer(this.matchTimeLeft);
-    const oppSeat = this.mySeat === 0 ? 1 : 0;
-    const oppPlayer = state.players[oppSeat];
-    if (oppPlayer) this.hud.updateOpponentScore(oppPlayer.score);
+
+    // Apply server-authoritative feedback events for the local seat
+    if (events && events.length > 0 && this.mySeat !== null) {
+      for (const ev of events) {
+        if (ev.seat !== this.mySeat) continue;
+        if (ev.type === "combo-bonus") {
+          const count = Number(ev.comboCount ?? 3);
+          const bonus = Number(ev.bonus ?? count * 10);
+          this.hud.showCombo?.(count, bonus);
+          this.audio?.play("ladder");
+          this.cameras?.main?.shake(120, 0.006 * Math.min(count, 5));
+        } else if (ev.type === "life-gained") {
+          this.audio?.play("ladder");
+        } else if (ev.type === "target-missed") {
+          this.audio?.play("roll");
+        }
+      }
+    }
   }
 
   private restartGameForRematch(): void {
@@ -396,6 +455,7 @@ export default class FruitNinjaScene extends Phaser.Scene {
     this.comboCount = 0;
     this.lastSliceTime = 0;
 
+    this.notifyGameOver(false);
     this.clearAllSpawnTimers();
     if (this.matchTimerEvent) {
       this.matchTimerEvent.destroy();
@@ -405,25 +465,38 @@ export default class FruitNinjaScene extends Phaser.Scene {
     this.scoreManager.reset();
     this.fruitManager.clearAll();
     this.sliceManager.clear();
+    this.sliceManager.setEnabled(true);
     this.hud.updateScore(0);
     this.hud.updateOpponentScore(0);
     this.hud.updateLives(3);
     this.hud.updateTimer(60);
 
-    this.hud.playStartIntro(() => {
-      if (this.isMultiplayer) return;
-      this.isStarted = true;
-      this.fruitManager.spawnFruit(1);
-      this.scheduleNextSpawn();
-      this.startTimer();
-    });
+    if (!this.isMultiplayer) {
+      this.hud.playStartIntro(() => {
+        if (this.gameOver) return;
+        this.isStarted = true;
+        this.fruitManager.spawnFruit(1);
+        this.scheduleNextSpawn();
+        this.startTimer();
+      });
+    }
   }
 
-  private triggerGameOver(winner?: WinnerInfo | null, finalState?: FruitNinjaState): void {
+  private notifyGameOver(isOver: boolean): void {
+    const cb = this.registry?.get("onGameOver");
+    if (typeof cb === "function") cb(isOver);
+  }
+
+  private triggerGameOver(
+    winner?: WinnerInfo | null,
+    finalState?: FruitNinjaState,
+    localReason?: string,
+  ): void {
     if (this.gameOver) {
       return;
     }
     this.gameOver = true;
+    this.notifyGameOver(true);
 
     this.clearAllSpawnTimers();
     if (this.matchTimerEvent) {
@@ -431,15 +504,29 @@ export default class FruitNinjaScene extends Phaser.Scene {
       this.matchTimerEvent = undefined;
     }
 
+    this.sliceManager.setEnabled(false);
     this.sliceManager.clear();
     this.fruitManager.clearAll();
 
-    const endReason = finalState?.endReason ?? (useMultiplayerStore.getState().gameState as unknown as FruitNinjaState)?.endReason;
+    const resolvedWinner = winner ?? useMultiplayerStore.getState().winner;
+    const endReason =
+      localReason ??
+      finalState?.endReason ??
+      (useMultiplayerStore.getState().gameState as unknown as FruitNinjaState)?.endReason;
+
+    if (this.isMultiplayer) {
+      const winnerSeats = resolvedWinner?.winnerSeats ?? finalState?.winnerSeats ?? [];
+      if (this.mySeat !== null && winnerSeats.includes(this.mySeat)) {
+        this.audio?.play("win");
+      }
+    } else if (localReason === "time_up" && this.scoreManager.getScore() > 0) {
+      this.audio?.play("win");
+    }
 
     // Emit event with rich stats to FruitNinjaOverlays.tsx
     this.events.emit(FruitEvents.GAME_OVER, {
       stats: this.scoreManager.getStats(),
-      winner: winner ?? useMultiplayerStore.getState().winner,
+      winner: resolvedWinner,
       endReason,
     });
   }

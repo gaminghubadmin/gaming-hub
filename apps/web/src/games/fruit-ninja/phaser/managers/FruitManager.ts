@@ -102,9 +102,12 @@ export class FruitManager {
     sprite.setCircle(def.radius, (140 - def.radius * 2) / 2, (140 - def.radius * 2) / 2);
     sprite.setDepth(20);
 
-    // Parabolic trajectory calculations with bounded apex safely below top edge
-    const minApexY = Math.max(110, Math.round(h * 0.20)); // At least 110px below top HUD
-    const maxApexY = Math.max(170, Math.round(h * 0.42)); // Lower arc boundary
+    // Parabolic trajectory calculations with bounded apex safely below top edge.
+    // Higher velocityMultiplier gently tightens flight arcs as difficulty ramps up.
+    const speedFactor = Math.max(1, Math.min(1.25, velocityMultiplier));
+    const apexShift = Math.round((speedFactor - 1) * 140);
+    const minApexY = Math.max(110, Math.round(h * 0.20) + apexShift); // At least 110px below top HUD
+    const maxApexY = Math.max(minApexY + 30, Math.round(h * 0.42) + Math.round(apexShift * 0.5));
     const targetApexY = Phaser.Math.Between(minApexY, maxApexY);
     const riseDistance = y - targetApexY;
     const gravity = FRUIT_NINJA_VISUAL_CONFIG.gravity;
@@ -117,7 +120,7 @@ export class FruitManager {
     const totalFlightTime = timeToApex * 2;
 
     const targetX = w / 2 + Phaser.Math.Between(-180, 180);
-    const vx = (targetX - x) / totalFlightTime;
+    const vx = ((targetX - x) / totalFlightTime) * Math.min(1.15, speedFactor);
 
     sprite.setVelocity(vx, vy);
     sprite.setAngularVelocity(Phaser.Math.Between(
@@ -213,7 +216,16 @@ export class FruitManager {
     for (const target of state.targets) {
       const id = `server-${target.id}`;
       if (seat !== null && (target.slicedBy.includes(seat) || target.missedBy.includes(seat))) {
-        if (target.slicedBy.includes(seat)) this.splitFruit(id);
+        if (target.slicedBy.includes(seat)) {
+          const existing = this.activeFruits.get(id);
+          const pos = existing ? { x: existing.sprite.x, y: existing.sprite.y, type: existing.type, points: existing.def.points } : null;
+          this.splitFruit(id);
+          if (pos && pos.type !== "bomb") {
+            const label = pos.type === "life" ? "+1 ♥" : `+${pos.points}`;
+            const color = pos.type === "life" ? "#4ade80" : "#facc15";
+            this.spawnFloatingPopup(pos.x, pos.y, label, color);
+          }
+        }
         continue;
       }
       retained.add(id);
@@ -240,6 +252,29 @@ export class FruitManager {
         this.activeFruits.delete(id);
       }
     }
+  }
+
+  private spawnFloatingPopup(x: number, y: number, label: string, color: string): void {
+    if (!this.scene.add?.text || !this.scene.tweens?.add) return;
+    const txt = this.scene.add.text(x, y - 10, label, {
+      fontSize: "18px",
+      fontFamily: "Outfit, sans-serif",
+      fontStyle: "bold",
+      color,
+      stroke: "#0f172a",
+      strokeThickness: 4,
+    }).setOrigin(0.5).setDepth(50);
+
+    this.scene.tweens.add({
+      targets: txt,
+      y: y - 40,
+      alpha: 0,
+      scaleX: 1.3,
+      scaleY: 1.3,
+      duration: 500,
+      ease: "Cubic.Out",
+      onComplete: () => txt.destroy(),
+    });
   }
 
   update(): void {

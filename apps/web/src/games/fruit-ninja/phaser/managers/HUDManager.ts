@@ -4,6 +4,7 @@ import { FRUIT_NINJA_VISUAL_CONFIG, prefersReducedMotion } from "../constants/fr
 export default class HUDManager {
   private scene: Phaser.Scene;
   private scoreCard!: Phaser.GameObjects.Container;
+  private scoreLabelText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
   private scoreBgGfx!: Phaser.GameObjects.Graphics;
   private timerText!: Phaser.GameObjects.Text;
@@ -14,13 +15,19 @@ export default class HUDManager {
   private comboBonusText!: Phaser.GameObjects.Text;
   private livesBox?: Phaser.GameObjects.Container;
   private livesHearts: Phaser.GameObjects.Text[] = [];
+  private oppLabelText?: Phaser.GameObjects.Text;
   private oppScoreText?: Phaser.GameObjects.Text;
   private oppCard?: Phaser.GameObjects.Container;
+  private serverCountdownText?: Phaser.GameObjects.Text;
+  private lastServerCountdownLabel: string | null = null;
 
   private currentScore = 0;
   private displayedScore = 0;
+  private lastOppScore = 0;
+  private lastLives = 3;
+  private lastTimerSeconds = 60;
+  private lastTimerBand: "normal" | "warning" | "critical" = "normal";
   private scoreTween?: Phaser.Tweens.Tween;
-  private timerPulseTween?: Phaser.Tweens.Tween;
   private heartBeatTweens: Phaser.Tweens.Tween[] = [];
 
   constructor(scene: Phaser.Scene) {
@@ -37,7 +44,7 @@ export default class HUDManager {
     this.scoreBgGfx = this.scene.add.graphics();
     this.drawPillBg(this.scoreBgGfx, 0, 0, 148, 48, 0x0f172a, 0xf59e0b);
 
-    const scoreLabel = this.scene.add.text(14, 6, "★ SCORE", {
+    this.scoreLabelText = this.scene.add.text(14, 6, "★ SCORE", {
       fontSize: "10px",
       fontFamily: "Outfit, sans-serif",
       fontStyle: "bold",
@@ -55,7 +62,7 @@ export default class HUDManager {
       strokeThickness: 3,
     });
 
-    this.scoreCard.add([this.scoreBgGfx, scoreLabel, this.scoreText]);
+    this.scoreCard.add([this.scoreBgGfx, this.scoreLabelText, this.scoreText]);
 
     // ── 2. Multiplayer Opponent Score Card ──
     if (isMultiplayer) {
@@ -63,7 +70,7 @@ export default class HUDManager {
       const oppBgGfx = this.scene.add.graphics();
       this.drawPillBg(oppBgGfx, 0, 0, 148, 38, 0x0f172a, 0x38bdf8);
 
-      const oppLabel = this.scene.add.text(12, 4, "⚡ OPPONENT", {
+      this.oppLabelText = this.scene.add.text(12, 4, "⚡ OPPONENT", {
         fontSize: "8px",
         fontFamily: "Outfit, sans-serif",
         fontStyle: "bold",
@@ -77,7 +84,7 @@ export default class HUDManager {
         color: "#ffffff",
       });
 
-      this.oppCard.add([oppBgGfx, oppLabel, this.oppScoreText]);
+      this.oppCard.add([oppBgGfx, this.oppLabelText, this.oppScoreText]);
     }
 
     // ── 3. Digital Arcade Timer Pill (Top-Center) ──
@@ -233,22 +240,134 @@ export default class HUDManager {
     });
   }
 
+  // ─── Spectator Labels & Server-Synced Countdown ────────────────────────────
+
+  setSpectatorMode(isSpectator: boolean): void {
+    if (this.scoreLabelText) {
+      this.scoreLabelText.setText(isSpectator ? "★ PLAYER 1" : "★ SCORE");
+    }
+    if (this.oppLabelText) {
+      this.oppLabelText.setText(isSpectator ? "⚡ PLAYER 2" : "⚡ OPPONENT");
+    }
+    if (this.livesBox) {
+      this.livesBox.setVisible(!isSpectator);
+    }
+  }
+
+  updateServerCountdown(
+    phase: string,
+    countdownEndsAtMs: number | null | undefined,
+    serverTimeMs: number | undefined,
+  ): void {
+    if (phase === "countdown" && typeof countdownEndsAtMs === "number") {
+      const nowMs = typeof serverTimeMs === "number" ? serverTimeMs : Date.now();
+      const remainingSec = Math.max(1, Math.min(3, Math.ceil((countdownEndsAtMs - nowMs) / 1000)));
+      const label = String(remainingSec);
+      if (this.lastServerCountdownLabel !== label) {
+        this.lastServerCountdownLabel = label;
+        this.showCountdownBanner(label, "#facc15", 76);
+      }
+      return;
+    }
+
+    if (phase === "playing" && this.lastServerCountdownLabel !== null && this.lastServerCountdownLabel !== "SLICE!") {
+      this.lastServerCountdownLabel = "SLICE!";
+      this.showCountdownBanner("SLICE!", "#ef4444", 84, true);
+      return;
+    }
+
+    if (phase === "finished" || phase === "waiting") {
+      this.clearServerCountdown();
+    }
+  }
+
+  private clearServerCountdown(): void {
+    this.lastServerCountdownLabel = null;
+    if (this.serverCountdownText) {
+      this.scene.tweens.killTweensOf(this.serverCountdownText);
+      this.serverCountdownText.destroy();
+      this.serverCountdownText = undefined;
+    }
+  }
+
+  private showCountdownBanner(text: string, color: string, fontSize: number, autoFade = false): void {
+    const w = this.scene.scale.width;
+    const h = this.scene.scale.height;
+
+    if (!this.serverCountdownText || !this.serverCountdownText.active) {
+      this.serverCountdownText = this.scene.add.text(w / 2, h / 2, text, {
+        fontSize: `${fontSize}px`,
+        fontFamily: "Outfit, sans-serif",
+        fontStyle: "black",
+        color,
+        stroke: "#0f172a",
+        strokeThickness: 9,
+      }).setOrigin(0.5).setDepth(100);
+    } else {
+      this.scene.tweens.killTweensOf(this.serverCountdownText);
+      this.serverCountdownText.setText(text);
+      this.serverCountdownText.setColor(color);
+      this.serverCountdownText.setFontSize(fontSize);
+    }
+
+    const banner = this.serverCountdownText;
+    banner.setScale(0.35).setAlpha(1);
+    this.scene.tweens.add({
+      targets: banner,
+      scaleX: 1.15,
+      scaleY: 1.15,
+      duration: 240,
+      ease: "Back.Out",
+      onComplete: () => {
+        if (autoFade && banner.active) {
+          this.scene.tweens.add({
+            targets: banner,
+            alpha: 0,
+            scaleX: 1.35,
+            scaleY: 1.35,
+            duration: 360,
+            delay: 180,
+            ease: "Quad.In",
+            onComplete: () => {
+              if (this.serverCountdownText === banner) {
+                this.serverCountdownText = undefined;
+              }
+              banner.destroy();
+            },
+          });
+        }
+      },
+    });
+  }
+
   // ─── Score Animation with Number Roll & Pop ────────────────────────────────
 
   updateScore(score: number): void {
+    if (score === this.currentScore) return;
+    const previous = this.currentScore;
     this.currentScore = score;
+
+    if (this.scoreTween) this.scoreTween.stop();
+
+    // Resetting score to 0 on rematch should snap cleanly without a pop tween
+    if (score === 0 && previous > 0) {
+      this.displayedScore = 0;
+      this.scoreText.setText("0");
+      this.scoreText.setColor("#ffffff");
+      this.scene.tweens.killTweensOf(this.scoreCard);
+      this.scoreCard.setScale(1);
+      return;
+    }
 
     // Number Roll-Up Animation
     const startScore = this.displayedScore;
-    const diff = score - startScore;
-
-    if (this.scoreTween) this.scoreTween.stop();
+    const diff = Math.abs(score - startScore);
 
     const scoreProxy = { val: startScore };
     this.scoreTween = this.scene.tweens.add({
       targets: scoreProxy,
       val: score,
-      duration: Math.min(400, Math.max(150, diff * 15)),
+      duration: Math.min(400, Math.max(120, diff * 12)),
       ease: "Quad.Out",
       onUpdate: () => {
         this.displayedScore = Math.floor(scoreProxy.val);
@@ -260,12 +379,14 @@ export default class HUDManager {
       },
     });
 
-    // Score Card Bouncy Elastic Punch
+    // Score Card Bouncy Elastic Punch (kill prior scale tween first so scale never drifts)
+    this.scene.tweens.killTweensOf(this.scoreCard);
+    this.scoreCard.setScale(1);
     this.scene.tweens.add({
       targets: this.scoreCard,
-      scaleX: 1.15,
-      scaleY: 1.15,
-      duration: 120,
+      scaleX: 1.12,
+      scaleY: 1.12,
+      duration: 110,
       yoyo: true,
       ease: "Back.Out",
     });
@@ -273,14 +394,20 @@ export default class HUDManager {
     // Golden Text Flash
     this.scoreText.setColor("#fef08a");
     this.scene.time.delayedCall(160, () => {
-      this.scoreText.setColor("#ffffff");
+      if (this.scoreText?.active) this.scoreText.setColor("#ffffff");
     });
   }
 
   updateOpponentScore(score: number): void {
+    if (score === this.lastOppScore) return;
+    const increased = score > this.lastOppScore;
+    this.lastOppScore = score;
+
     if (this.oppScoreText) {
       this.oppScoreText.setText(score.toLocaleString());
-      if (this.oppCard) {
+      if (this.oppCard && increased) {
+        this.scene.tweens.killTweensOf(this.oppCard);
+        this.oppCard.setScale(1);
         this.scene.tweens.add({
           targets: this.oppCard,
           scaleX: 1.08,
@@ -292,22 +419,29 @@ export default class HUDManager {
     }
   }
 
-  // ─── Lives Animation with Slash & Break ────────────────────────────────────
+  // ─── Lives Animation with Slash, Break & Restore ───────────────────────────
 
   updateLives(lives: number): void {
+    const clamped = Math.max(0, Math.min(3, lives));
+    if (clamped === this.lastLives) return;
+    const lost = clamped < this.lastLives;
+    this.lastLives = clamped;
+
     this.livesHearts.forEach((heart, idx) => {
-      if (idx >= lives && heart.text === "❤️") {
+      if (idx >= clamped && heart.text === "❤️") {
         // Dramatic Heart Slash & Shatter Animation
         heart.setText("💔");
+        this.scene.tweens.killTweensOf(heart);
 
         this.scene.tweens.add({
           targets: heart,
-          scaleX: 1.6,
-          scaleY: 1.6,
+          scaleX: 1.5,
+          scaleY: 1.5,
           angle: Phaser.Math.Between(-25, 25),
           duration: 200,
           ease: "Back.Out",
           onComplete: () => {
+            if (!heart.active) return;
             this.scene.tweens.add({
               targets: heart,
               alpha: 0.25,
@@ -318,25 +452,41 @@ export default class HUDManager {
             });
           },
         });
-
-        // Red Vignette Flash on Life Loss
-        const redFlash = this.scene.add.rectangle(
-          this.scene.scale.width / 2,
-          this.scene.scale.height / 2,
-          this.scene.scale.width,
-          this.scene.scale.height,
-          0xef4444,
-          0.22
-        ).setDepth(45);
-
-        this.scene.tweens.add({
-          targets: redFlash,
-          alpha: 0,
-          duration: 300,
-          onComplete: () => redFlash.destroy(),
-        });
+      } else if (idx < clamped && heart.text !== "❤️") {
+        // Restore heart cleanly (extra-life target or rematch reset)
+        this.scene.tweens.killTweensOf(heart);
+        heart.setText("❤️").setAlpha(1).setAngle(0).setScale(1);
+        if (!lost) {
+          this.scene.tweens.add({
+            targets: heart,
+            scaleX: 1.3,
+            scaleY: 1.3,
+            duration: 180,
+            yoyo: true,
+            ease: "Back.Out",
+          });
+        }
       }
     });
+
+    if (lost) {
+      // Single red vignette flash per life loss
+      const redFlash = this.scene.add.rectangle(
+        this.scene.scale.width / 2,
+        this.scene.scale.height / 2,
+        this.scene.scale.width,
+        this.scene.scale.height,
+        0xef4444,
+        0.22
+      ).setDepth(45);
+
+      this.scene.tweens.add({
+        targets: redFlash,
+        alpha: 0,
+        duration: 300,
+        onComplete: () => redFlash.destroy(),
+      });
+    }
   }
 
   // ─── Digital Timer Animation with Heartbeat Pulse ──────────────────────────
@@ -344,32 +494,50 @@ export default class HUDManager {
   updateTimer(timeLeft: number): void {
     if (!this.timerText) return;
 
-    const seconds = Math.ceil(timeLeft);
+    const seconds = Math.max(0, Math.ceil(timeLeft));
+    if (seconds === this.lastTimerSeconds) return;
+    this.lastTimerSeconds = seconds;
+
     this.timerText.setText(seconds.toString());
 
-    if (seconds <= 5) {
-      // Red Critical Heartbeat Pulse
-      this.drawPillBg(this.timerBgGfx, -50, 0, 100, 48, 0x450a0a, 0xef4444);
-      this.timerText.setColor("#f87171");
+    const band: "normal" | "warning" | "critical" =
+      seconds <= 5 ? "critical" : seconds <= 10 ? "warning" : "normal";
 
+    if (band !== this.lastTimerBand) {
+      this.lastTimerBand = band;
+      if (band === "critical") {
+        this.drawPillBg(this.timerBgGfx, -50, 0, 100, 48, 0x450a0a, 0xef4444);
+        this.timerText.setColor("#f87171");
+      } else if (band === "warning") {
+        this.drawPillBg(this.timerBgGfx, -50, 0, 100, 48, 0x3b1c06, 0xf59e0b);
+        this.timerText.setColor("#fbbf24");
+      } else {
+        this.drawPillBg(this.timerBgGfx, -50, 0, 100, 48, 0x0f172a, 0x10b981);
+        this.timerText.setColor("#ffffff");
+        this.scene.tweens.killTweensOf(this.timerBox);
+        this.timerBox.setScale(1);
+      }
+    }
+
+    if (band === "critical") {
+      this.scene.tweens.killTweensOf(this.timerBox);
+      this.timerBox.setScale(1);
       this.scene.tweens.add({
         targets: this.timerBox,
-        scaleX: 1.18,
-        scaleY: 1.18,
+        scaleX: 1.14,
+        scaleY: 1.14,
         duration: 160,
         yoyo: true,
         ease: "Sine.InOut",
       });
-    } else if (seconds <= 10) {
-      // Amber Warning Glow
-      this.drawPillBg(this.timerBgGfx, -50, 0, 100, 48, 0x3b1c06, 0xf59e0b);
-      this.timerText.setColor("#fbbf24");
-
+    } else if (band === "warning") {
+      this.scene.tweens.killTweensOf(this.timerBox);
+      this.timerBox.setScale(1);
       this.scene.tweens.add({
         targets: this.timerBox,
-        scaleX: 1.08,
-        scaleY: 1.08,
-        duration: 250,
+        scaleX: 1.07,
+        scaleY: 1.07,
+        duration: 220,
         yoyo: true,
         ease: "Sine.InOut",
       });

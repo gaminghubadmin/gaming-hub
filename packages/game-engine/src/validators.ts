@@ -322,8 +322,38 @@ export class FruitNinjaValidator implements GameValidator {
     timestamp: number
   ): ValidationResult {
     const fruitState = state as any;
+    const type = action.type as string | undefined;
 
-    if (action.type === "slice") {
+    if (type === "slice-fruit" || type === "miss-fruit" || type === "bomb-hit") {
+      return {
+        valid: false,
+        reason: "Client outcomes are not accepted; send blade input",
+        penalty: "score_manipulation",
+      };
+    }
+
+    if (type === "slice-begin" || type === "slice-move" || type === "slice-end") {
+      const x = action.x as number;
+      const y = action.y as number;
+      const t = action.time as number;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(t)) {
+        return {
+          valid: false,
+          reason: "Malformed slice coordinates or timestamp",
+          penalty: "invalid_action",
+        };
+      }
+      if (Math.abs(x) > 1600 || Math.abs(y) > 1000) {
+        return {
+          valid: false,
+          reason: "Slice coordinates out of bounds",
+          penalty: "physics_manipulation",
+        };
+      }
+      return { valid: true };
+    }
+
+    if (type === "slice") {
       const coordinates = (action.coordinates as any[]) || [];
       if (!coordinates || coordinates.length === 0) {
         return {
@@ -334,8 +364,6 @@ export class FruitNinjaValidator implements GameValidator {
       }
 
       const fruitsSliced = (action.fruits as any[]) || [];
-      const sessionStart = (fruitState.startedAt as number) || timestamp;
-      const elapsed = (timestamp - sessionStart) / 1000;
       const comboTimeWindow = 2;
       const recentSlices = fruitsSliced.filter((f: any) => timestamp - f.timestamp <= comboTimeWindow * 1000);
 
@@ -351,7 +379,7 @@ export class FruitNinjaValidator implements GameValidator {
       }
     }
 
-    if (action.type === "score_update") {
+    if (type === "score_update") {
       const currentScore = fruitState.scores?.[playerId] as number;
       const reportedScore = action.score as number;
       const scoreDiff = reportedScore - currentScore;
