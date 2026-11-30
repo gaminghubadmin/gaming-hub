@@ -6,6 +6,12 @@ import { ANIM, animDuration, prefersReducedMotion } from "../constants";
 export interface WinnerPopupOptions {
   mode?: "ai" | "multiplayer";
   won?: boolean;
+  isDraw?: boolean;
+  isSpectator?: boolean;
+}
+
+export interface WinnerPopupActionOptions {
+  hidePlayAgain?: boolean;
 }
 
 export default class WinnerPopup {
@@ -15,8 +21,13 @@ export default class WinnerPopup {
   private titleText!: Phaser.GameObjects.Text;
   private trophyText!: Phaser.GameObjects.Text;
   private statsText!: Phaser.GameObjects.Text;
+  private playBtnBg!: Phaser.GameObjects.Graphics;
   private playBtnLabel!: Phaser.GameObjects.Text;
+  private closeBtnBg!: Phaser.GameObjects.Graphics;
   private closeBtnLabel!: Phaser.GameObjects.Text;
+  private cx = 0;
+  private cy = 0;
+  private closeCentered = false;
   private particles: ParticleManager | null;
   private playAgainAction: (() => void) | null = null;
   private closeAction: (() => void) | null = null;
@@ -29,8 +40,10 @@ export default class WinnerPopup {
   create(): void {
     const w = this.scene.scale.width;
     const h = this.scene.scale.height;
-    const cx = w / 2;
-    const cy = h / 2;
+    this.cx = w / 2;
+    this.cy = h / 2;
+    const cx = this.cx;
+    const cy = this.cy;
 
     // Dim overlay
     this.overlay = this.scene.add.rectangle(cx, cy, w, h, 0x000000, 0.8);
@@ -76,20 +89,17 @@ export default class WinnerPopup {
     divider.lineStyle(1, 0x334155, 0.6);
     divider.lineBetween(cx - 170, cy + 45, cx + 170, cy + 45);
 
-    // Play Again button
-    const btnBg = this.scene.add.graphics();
-    btnBg.fillStyle(0x16a34a, 1);
-    btnBg.fillRoundedRect(cx - 175, cy + 62, 160, 44, 10);
-    btnBg.lineStyle(2, 0x4ade80, 0.7);
-    btnBg.strokeRoundedRect(cx - 175, cy + 62, 160, 44, 10);
-    btnBg.setInteractive({
+    // Play Again / Rematch button
+    this.playBtnBg = this.scene.add.graphics();
+    this.drawPlayBtn(false);
+    this.playBtnBg.setInteractive({
       hitArea: new Phaser.Geom.Rectangle(cx - 175, cy + 62, 160, 44),
       hitAreaCallback: Phaser.Geom.Rectangle.Contains,
       useHandCursor: true,
     });
-    btnBg.on("pointerover", () => { btnBg.clear(); btnBg.fillStyle(0x15803d, 1); btnBg.fillRoundedRect(cx - 175, cy + 62, 160, 44, 10); btnBg.lineStyle(2, 0x4ade80, 1); btnBg.strokeRoundedRect(cx - 175, cy + 62, 160, 44, 10); });
-    btnBg.on("pointerout", () => { btnBg.clear(); btnBg.fillStyle(0x16a34a, 1); btnBg.fillRoundedRect(cx - 175, cy + 62, 160, 44, 10); btnBg.lineStyle(2, 0x4ade80, 0.7); btnBg.strokeRoundedRect(cx - 175, cy + 62, 160, 44, 10); });
-    btnBg.on("pointerdown", () => this.onPlayAgain());
+    this.playBtnBg.on("pointerover", () => this.drawPlayBtn(true));
+    this.playBtnBg.on("pointerout", () => this.drawPlayBtn(false));
+    this.playBtnBg.on("pointerdown", () => this.onPlayAgain());
 
     this.playBtnLabel = this.scene.add.text(cx - 95, cy + 84, "REPLAY", {
       fontSize: "14px",
@@ -98,20 +108,13 @@ export default class WinnerPopup {
       fontStyle: "bold",
     }).setOrigin(0.5);
 
-    // Close button
-    const closeBtnBg = this.scene.add.graphics();
-    closeBtnBg.fillStyle(0xef4444, 1);
-    closeBtnBg.fillRoundedRect(cx + 15, cy + 62, 160, 44, 10);
-    closeBtnBg.lineStyle(2, 0xf87171, 0.7);
-    closeBtnBg.strokeRoundedRect(cx + 15, cy + 62, 160, 44, 10);
-    closeBtnBg.setInteractive({
-      hitArea: new Phaser.Geom.Rectangle(cx + 15, cy + 62, 160, 44),
-      hitAreaCallback: Phaser.Geom.Rectangle.Contains,
-      useHandCursor: true,
-    });
-    closeBtnBg.on("pointerover", () => { closeBtnBg.clear(); closeBtnBg.fillStyle(0xb91c1c, 1); closeBtnBg.fillRoundedRect(cx + 15, cy + 62, 160, 44, 10); closeBtnBg.lineStyle(2, 0xf87171, 1); closeBtnBg.strokeRoundedRect(cx + 15, cy + 62, 160, 44, 10); });
-    closeBtnBg.on("pointerout", () => { closeBtnBg.clear(); closeBtnBg.fillStyle(0xef4444, 1); closeBtnBg.fillRoundedRect(cx + 15, cy + 62, 160, 44, 10); closeBtnBg.lineStyle(2, 0xf87171, 0.7); closeBtnBg.strokeRoundedRect(cx + 15, cy + 62, 160, 44, 10); });
-    closeBtnBg.on("pointerdown", () => this.onClose());
+    // Close / Exit button
+    this.closeBtnBg = this.scene.add.graphics();
+    this.drawCloseBtn(false);
+    this.configureCloseHitArea(false);
+    this.closeBtnBg.on("pointerover", () => this.drawCloseBtn(true));
+    this.closeBtnBg.on("pointerout", () => this.drawCloseBtn(false));
+    this.closeBtnBg.on("pointerdown", () => this.onClose());
 
     this.closeBtnLabel = this.scene.add.text(cx + 95, cy + 84, "CLOSE", {
       fontSize: "14px",
@@ -127,9 +130,9 @@ export default class WinnerPopup {
       this.titleText,
       this.statsText,
       divider,
-      btnBg,
+      this.playBtnBg,
       this.playBtnLabel,
-      closeBtnBg,
+      this.closeBtnBg,
       this.closeBtnLabel,
     ]);
 
@@ -138,11 +141,51 @@ export default class WinnerPopup {
     this.container.setScale(0);
   }
 
+  private drawPlayBtn(hover: boolean): void {
+    const cx = this.cx;
+    const cy = this.cy;
+    this.playBtnBg.clear();
+    this.playBtnBg.fillStyle(hover ? 0x15803d : 0x16a34a, 1);
+    this.playBtnBg.fillRoundedRect(cx - 175, cy + 62, 160, 44, 10);
+    this.playBtnBg.lineStyle(2, 0x4ade80, hover ? 1 : 0.7);
+    this.playBtnBg.strokeRoundedRect(cx - 175, cy + 62, 160, 44, 10);
+  }
+
+  private drawCloseBtn(hover: boolean): void {
+    const cx = this.cx;
+    const cy = this.cy;
+    const left = this.closeCentered ? cx - 80 : cx + 15;
+    this.closeBtnBg.clear();
+    this.closeBtnBg.fillStyle(hover ? 0xb91c1c : 0xef4444, 1);
+    this.closeBtnBg.fillRoundedRect(left, cy + 62, 160, 44, 10);
+    this.closeBtnBg.lineStyle(2, 0xf87171, hover ? 1 : 0.7);
+    this.closeBtnBg.strokeRoundedRect(left, cy + 62, 160, 44, 10);
+  }
+
+  private configureCloseHitArea(centered: boolean): void {
+    const left = centered ? this.cx - 80 : this.cx + 15;
+    this.closeBtnBg.removeInteractive();
+    this.closeBtnBg.setInteractive({
+      hitArea: new Phaser.Geom.Rectangle(left, this.cy + 62, 160, 44),
+      hitAreaCallback: Phaser.Geom.Rectangle.Contains,
+      useHandCursor: true,
+    });
+  }
+
   show(playerName: string, history: MoveHistoryEntry[] = [], options: WinnerPopupOptions = {}): void {
     const isMultiplayer = options.mode === "multiplayer";
 
     if (isMultiplayer) {
-      if (options.won) {
+      if (options.isDraw) {
+        this.trophyText.setText("🤝");
+        this.titleText.setText("MATCH DRAW");
+        this.titleText.setColor("#fbbf24");
+      } else if (options.isSpectator) {
+        this.trophyText.setText("🏆");
+        this.titleText.setText(`${playerName.toUpperCase()} WON!`);
+        this.titleText.setColor("#fbbf24");
+        this.particles?.winFireworks();
+      } else if (options.won) {
         this.trophyText.setText("🏆");
         this.titleText.setText("YOU WON!");
         this.titleText.setColor("#4ade80");
@@ -208,18 +251,41 @@ export default class WinnerPopup {
   }
 
   /** Override the REPLAY / CLOSE button behaviour (multiplayer driver). */
-  setActions(onPlayAgain?: (() => void) | null, onClose?: (() => void) | null): void {
+  setActions(
+    onPlayAgain?: (() => void) | null,
+    onClose?: (() => void) | null,
+    options: WinnerPopupActionOptions = {},
+  ): void {
     this.playAgainAction = onPlayAgain ?? null;
     this.closeAction = onClose ?? null;
-    if (this.playBtnLabel) {
+    const hidePrimary = Boolean(options.hidePlayAgain);
+
+    if (this.playBtnBg && this.playBtnLabel) {
+      this.playBtnBg.setVisible(!hidePrimary);
+      this.playBtnLabel.setVisible(!hidePrimary);
+      if (hidePrimary) {
+        this.playBtnBg.disableInteractive();
+      } else {
+        this.playBtnBg.setInteractive({
+          hitArea: new Phaser.Geom.Rectangle(this.cx - 175, this.cy + 62, 160, 44),
+          hitAreaCallback: Phaser.Geom.Rectangle.Contains,
+          useHandCursor: true,
+        });
+      }
       this.playBtnLabel.setText(onPlayAgain ? "REMATCH" : "REPLAY");
     }
-    if (this.closeBtnLabel) {
+
+    if (this.closeBtnBg && this.closeBtnLabel) {
+      this.closeCentered = hidePrimary;
+      this.drawCloseBtn(false);
+      this.configureCloseHitArea(hidePrimary);
+      this.closeBtnLabel.setX(hidePrimary ? this.cx : this.cx + 95);
       this.closeBtnLabel.setText(onClose ? "EXIT LOBBY" : "CLOSE");
     }
   }
 
   hide(): void {
+    if (!this.container) return;
     const reduced = prefersReducedMotion();
     if (reduced) {
       this.container.setVisible(false);

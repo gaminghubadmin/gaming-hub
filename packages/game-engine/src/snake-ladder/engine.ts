@@ -153,6 +153,7 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
         winnerSeats: [],
         currentSeat: nextSeat,
         consecutiveSixes: 0,
+        turnStartTile: null,
         extraTurn: false,
         logs: [log, ...state.logs].slice(0, MAX_LOGS),
       };
@@ -193,14 +194,17 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
     );
 
     if (this.settings.bumpOnLanding && moved && finalPos !== 1 && finalPos !== this.settings.boardSize) {
-      const bumped = updatedPlayers.find(
+      const bumpedPlayers = updatedPlayers.filter(
         (p) => p.seat !== seat && p.position === finalPos && !p.finished,
       );
-      if (bumped) {
+      if (bumpedPlayers.length > 0) {
+        const bumpedSeatSet = new Set(bumpedPlayers.map((p) => p.seat));
         updatedPlayers = updatedPlayers.map((p) =>
-          p.seat === bumped.seat ? { ...p, position: 1 } : p,
+          bumpedSeatSet.has(p.seat) ? { ...p, position: 1 } : p,
         );
-        events.push({ type: "bump", seat, bumpedSeat: bumped.seat, from: finalPos, to: 1 });
+        for (const bumped of bumpedPlayers) {
+          events.push({ type: "bump", seat, bumpedSeat: bumped.seat, from: finalPos, to: 1 });
+        }
       }
     }
 
@@ -216,7 +220,7 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
     }
 
     const log = this.buildLog(seat, dice, startPos, finalPos, via, isWinner, streak, state.consecutiveSixes);
-    const keepsTurn = rawTarget <= this.settings.boardSize ? extraTurn && !isWinner : isSix;
+    const keepsTurn = extraTurn && !isWinner;
     const nextSeat = isWinner ? seat : keepsTurn ? seat : (seat + 1) % this.players.length;
 
     const nextState: SnakeLadderState = {
@@ -228,7 +232,8 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
       winnerSeats,
       currentSeat: nextSeat,
       consecutiveSixes: keepsTurn ? streak : 0,
-      extraTurn: !isWinner && extraTurn,
+      turnStartTile: keepsTurn ? (state.turnStartTile ?? startPos) : null,
+      extraTurn: keepsTurn,
       finished: isWinner,
       logs: [log, ...state.logs].slice(0, MAX_LOGS),
     };
@@ -264,6 +269,59 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
     if (previousStreak === 2 && streak === 0) return `${name} rolled three consecutive sixes — streak reset!`;
     if (streak > 0) return `🎲 ${name} rolled a ${dice}! (Roll again!)`;
     return `🎲 ${name} rolled a ${dice} and moved to cell ${to}.`;
+  }
+
+  protected override onTurnTimerExpired(
+    seat: number,
+    state: SnakeLadderState,
+  ): EngineActionResult<SnakeLadderState> {
+    const next = this.cloneState(state);
+    next.finished = true;
+    next.gameOver = true;
+    next.phase = "finished";
+    next.endReason = "turn-timeout";
+    next.turnStartedAtMs = null;
+    next.matchStartedAtMs = null;
+
+    // Exclude the timed-out player and award the win to the leading remaining seat(s).
+    const remaining = next.players.filter((p) => p.seat !== seat);
+    let winnerSeats: number[];
+    if (remaining.length <= 1) {
+      winnerSeats = remaining.map((p) => p.seat);
+    } else {
+      let maxPos = -1;
+      winnerSeats = [];
+      for (const p of remaining) {
+        if (p.position > maxPos) {
+          maxPos = p.position;
+          winnerSeats = [p.seat];
+        } else if (p.position === maxPos) {
+          winnerSeats.push(p.seat);
+        }
+      }
+    }
+    if (winnerSeats.length === 0) {
+      winnerSeats = [seat === 0 ? 1 : 0];
+    }
+
+    next.winnerSeats = winnerSeats;
+    next.logs = [`⏱ ${this.seatName(seat)} timed out!`, ...next.logs].slice(0, MAX_LOGS);
+
+    return {
+      ok: true,
+      state: next,
+      events: [{ type: "turn-timeout", seat, winnerSeats }],
+      finished: true,
+      winnerSeats,
+    };
+  }
+
+  protected override onMatchTimerExpired(state: SnakeLadderState): EngineActionResult<SnakeLadderState> {
+    const result = super.onMatchTimerExpired(state);
+    if (result.ok) {
+      result.state.phase = "finished";
+    }
+    return result;
   }
 
   /**

@@ -10,6 +10,13 @@ export interface PhaserGameProps {
   seat?: number | null;
   names?: string[];
   onExit?: () => void;
+  onSceneReady?: () => void;
+  onGameOver?: (isOver: boolean) => void;
+}
+
+function detectPortrait(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.innerHeight > window.innerWidth || window.innerWidth < 800;
 }
 
 export default function PhaserGame({
@@ -18,21 +25,19 @@ export default function PhaserGame({
   seat = null,
   names = [],
   onExit,
+  onSceneReady,
+  onGameOver,
 }: PhaserGameProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const gameRef = useRef<Phaser.Game | null>(null);
 
-  const checkIsPortrait = () => {
-    if (typeof window === "undefined") return false;
-    return window.innerHeight > window.innerWidth || window.innerWidth < 800;
-  };
-
-  const [isPortrait, setIsPortrait] = useState(checkIsPortrait);
+  // Lock the canvas orientation per mounted session so resizing the window or
+  // briefly rotating a device never destroys an in-progress match. Phaser's
+  // Scale.FIT automatically rescales the canvas to fit the viewport.
+  const [mountedPortrait, setMountedPortrait] = useState<boolean>(detectPortrait);
 
   useEffect(() => {
     const handleResize = () => {
-      const portrait = checkIsPortrait();
-      setIsPortrait((prev) => (prev !== portrait ? portrait : prev));
       if (gameRef.current) {
         gameRef.current.scale.refresh();
       }
@@ -49,15 +54,17 @@ export default function PhaserGame({
   const serializedNames = React.useMemo(() => JSON.stringify(names), [names]);
 
   // Keep latest dynamic props in ref so game creation reads the freshest values on mount
-  const propsRef = useRef({ mode, players, seat, names, onExit });
-  propsRef.current = { mode, players, seat, names, onExit };
+  const propsRef = useRef({ mode, players, seat, names, onExit, onSceneReady, onGameOver });
+  propsRef.current = { mode, players, seat, names, onExit, onSceneReady, onGameOver };
 
-  // 1. Lifecycle effect: only instantiate or destroy Phaser when orientation or mode changes
+  // 1. Lifecycle effect: only instantiate or destroy Phaser when game mode changes
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const gameWidth = isPortrait ? 720 : 1360;
-    const gameHeight = isPortrait ? 1080 : 800;
+    const portrait = detectPortrait();
+    setMountedPortrait(portrait);
+    const gameWidth = portrait ? 720 : 1360;
+    const gameHeight = portrait ? 1080 : 800;
 
     const config: Phaser.Types.Core.GameConfig = {
       type: Phaser.AUTO,
@@ -79,15 +86,17 @@ export default function PhaserGame({
     game.registry.set("players", propsRef.current.players);
     game.registry.set("seat", propsRef.current.seat);
     game.registry.set("names", propsRef.current.names);
-    game.registry.set("isPortrait", isPortrait);
+    game.registry.set("isPortrait", portrait);
     // Route owns confirmation and room cleanup; Phaser only requests exit.
     game.registry.set("onExit", () => propsRef.current.onExit?.());
+    game.registry.set("onSceneReady", () => propsRef.current.onSceneReady?.());
+    game.registry.set("onGameOver", (isOver: boolean) => propsRef.current.onGameOver?.(isOver));
 
     return () => {
       game.destroy(true);
       gameRef.current = null;
     };
-  }, [mode, isPortrait]);
+  }, [mode]);
 
   // 2. Dynamic prop sync: updates Phaser registry and active scene without tearing down the game
   useEffect(() => {
@@ -99,8 +108,8 @@ export default function PhaserGame({
     game.registry.set("names", names);
 
     const scene = game.scene.getScene("SnakeLadderScene") as SnakeLadderScene | undefined;
-    if (scene && scene.scene.isActive() && typeof scene.updateNames === "function") {
-      scene.updateNames(names);
+    if (scene && scene.scene.isActive() && typeof scene.syncRoomProps === "function") {
+      scene.syncRoomProps({ players, seat, names });
     }
   }, [players, seat, serializedNames]);
 
@@ -111,7 +120,7 @@ export default function PhaserGame({
   return (
     <div
       className={`relative mx-auto w-full ${
-        isPortrait
+        mountedPortrait
           ? "max-w-[min(98vw,520px)] aspect-[720/1080] max-h-[calc(100dvh-5.5rem)]"
           : `${landscapeMaxWidth} aspect-[1360/800] max-h-[calc(100dvh-4.5rem)]`
       } h-auto rounded-2xl overflow-hidden border border-slate-700/50 shadow-2xl flex justify-center items-center backdrop-blur-md`}

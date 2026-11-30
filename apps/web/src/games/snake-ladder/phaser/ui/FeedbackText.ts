@@ -109,6 +109,17 @@ export class FeedbackText {
       duration: 900,
     });
   }
+
+  /** Convenience: three consecutive sixes rollback feedback. */
+  threeSixes(x: number, y: number): void {
+    this.float("THREE 6s! RESET", x, y, {
+      color: "#f87171",
+      fontSize: "18px",
+      stroke: "#7f1d1d",
+      duration: 1100,
+      distance: 50,
+    });
+  }
 }
 
 export default FeedbackText;

@@ -411,21 +411,8 @@ export default class DiceManager {
     tick();
   }
 
-  private bias: "high" | "normal" = "normal";
-
-  setBias(bias: "high" | "normal"): void {
-    this.bias = bias;
-  }
-
   private finishRoll(forced?: number): void {
-    let value: number;
-    if (forced !== undefined) {
-      value = forced;
-    } else if (this.bias === "high") {
-      value = Phaser.Math.Between(4, 6);
-    } else {
-      value = Phaser.Math.Between(1, 6);
-    }
+    const value = forced !== undefined ? forced : Phaser.Math.Between(1, 6);
     this.value = value;
     this.draw3DDiceFace(this.value);
 

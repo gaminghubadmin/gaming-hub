@@ -3,20 +3,13 @@ export interface AssetEntry {
   path: string;
 }
 
+/**
+ * Snake & Ladder renders the board, snakes, ladders, dice, and tokens
+ * procedurally via Phaser Graphics, and synthesizes SFX via Web Audio in
+ * AudioManager — so no blocking external media preloads are required.
+ */
 export const AssetManifest = {
-  images: [
-    { key: "board", path: "/assets/snake-ladder/images/board.png" },
-  ] as AssetEntry[],
-
-  dice: [
-    // Dice faces are drawn procedurally in DiceManager using Graphics
-  ] as AssetEntry[],
-
-  audio: [
-    // Temporarily disabled to prevent decoding errors since we don't have the real files yet
-    // { key: "roll", path: "assets/snake-ladder/audio/roll.mp3" },
-    // { key: "snake", path: "assets/snake-ladder/audio/snake.mp3" },
-    // { key: "ladder", path: "assets/snake-ladder/audio/ladder.mp3" },
-    // { key: "win", path: "assets/snake-ladder/audio/win.mp3" }
-  ] as AssetEntry[]
+  images: [] as AssetEntry[],
+  dice: [] as AssetEntry[],
+  audio: [] as AssetEntry[],
 };

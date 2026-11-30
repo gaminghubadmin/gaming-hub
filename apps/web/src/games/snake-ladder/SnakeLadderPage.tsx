@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback } from "react";
 import { MessageSquare, Users, X, Swords } from "lucide-react";
 import { GameWrapper } from "../../components/GameWrapper";
 import PhaserGame from "./components/PhaserGame";
@@ -15,9 +15,16 @@ export function SnakeLadderPage({ mode = 'ai', stake = 10, onBack = () => {} }: 
   const room = useMultiplayerStore((s) => s.room);
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const isSpectator = useMultiplayerStore((s) => s.isSpectator);
+  const storeWinner = useMultiplayerStore((s) => s.winner);
   const [showMobilePanel, setShowMobilePanel] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [localGameOver, setLocalGameOver] = useState(false);
+
+  const handleSceneReady = useCallback(() => setSceneReady(true), []);
+  const handleGameOver = useCallback((isOver: boolean) => setLocalGameOver(isOver), []);
 
   const isMultiplayer = mode === "multiplayer";
+  const isGameOver = localGameOver || (isMultiplayer && Boolean(storeWinner));
   const participants = room?.players ?? [];
   const maxPlayers = room?.maxPlayers ?? 2;
 
@@ -40,10 +47,27 @@ export function SnakeLadderPage({ mode = 'ai', stake = 10, onBack = () => {} }: 
   const seat = isMultiplayer ? (isSpectator ? null : mySeat) : null;
 
   return (
-    <GameWrapper title="Snake & Ladder" gameId="snake-ladder" mode={mode} stake={stake} onBack={onBack} isFullscreen>
+    <GameWrapper
+      title="Snake & Ladder"
+      gameId="snake-ladder"
+      mode={mode}
+      stake={stake}
+      onBack={onBack}
+      isFullscreen
+      isGameOver={isGameOver}
+      readyForMultiplayer={sceneReady}
+    >
       <div className="flex flex-col lg:flex-row items-center justify-center gap-3 xl:gap-5 w-full h-full p-0 sm:p-2 lg:p-3 relative overflow-hidden">
         <div className={`flex items-center justify-center overflow-hidden w-full h-full ${isMultiplayer ? "lg:flex-1 lg:min-w-0 lg:min-h-0" : ""}`}>
-          <PhaserGame mode={isMultiplayer ? "pvp" : "ai"} players={players} seat={seat} names={names} onExit={onBack} />
+          <PhaserGame
+            mode={isMultiplayer ? "pvp" : "ai"}
+            players={players}
+            seat={seat}
+            names={names}
+            onExit={onBack}
+            onSceneReady={handleSceneReady}
+            onGameOver={handleGameOver}
+          />
         </div>
 
         {/* Desktop Sidebar Panel */}

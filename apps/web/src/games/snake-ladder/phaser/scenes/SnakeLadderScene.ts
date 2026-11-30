@@ -1,6 +1,6 @@
 import Phaser from "phaser";
 import BoardManager from "../managers/BoardManager";
-import PlayerManager from "../managers/PlayerManager";
+import PlayerManager, { PLAYER_COLORS } from "../managers/PlayerManager";
 import DiceManager from "../managers/DiceManager";
 import GameManager from "../managers/GameManager";
 import MultiplayerDriver from "../managers/MultiplayerDriver";
@@ -30,6 +30,8 @@ export default class SnakeLadderScene extends Phaser.Scene {
   private winnerPopup!: WinnerPopup;
   private feedback!: FeedbackText;
   private countdown!: CountdownOverlay;
+  private activeMode: "ai" | "pvp" = "ai";
+  private activePlayerCount = 2;
 
   constructor() {
     super("SnakeLadderScene");
@@ -42,6 +44,9 @@ export default class SnakeLadderScene extends Phaser.Scene {
     const mySeat = (this.registry.get("seat") as number | null | undefined) ?? null;
     const names = (this.registry.get("names") as string[] | undefined) ?? [];
     const reduced = prefersReducedMotion();
+
+    this.activeMode = mode;
+    this.activePlayerCount = count;
 
     const canvasW = isPortrait ? 720 : 1360;
     const canvasH = isPortrait ? 1080 : 800;
@@ -146,12 +151,13 @@ export default class SnakeLadderScene extends Phaser.Scene {
       }
     };
 
-    // Check if game is already in progress (reconnect) — skip countdown
-    const isReconnect = mode === "pvp" && mySeat != null;
-    if (isReconnect) {
+    // Multiplayer rooms synchronize readiness via the lobby load-ack handshake,
+    // so start immediately in PvP (for both seated players and spectators) to
+    // avoid missing early server turns during a local countdown overlay.
+    if (mode === "pvp") {
       startGame();
     } else {
-      // Show countdown, then start
+      // Show countdown, then start AI match
       this.countdown.show(names, count, startGame);
     }
 
@@ -183,10 +189,28 @@ export default class SnakeLadderScene extends Phaser.Scene {
       });
     });
 
+    this.events.on(GameEvents.PLAYER_WIN, () => {
+      this.audio.play("win");
+    });
+
     this.events.on(GameEvents.MOVEMENT_FINISHED, (playerId: number, tile: number) => {
-      const color = [0xef4444, 0x10b981, 0x3b82f6, 0xf59e0b][(playerId - 1) % 4] ?? 0xffffff;
+      const color = PLAYER_COLORS[(playerId - 1) % PLAYER_COLORS.length] ?? 0xffffff;
       this.board.highlightTile(tile, color);
     });
+
+    const onSceneReady = this.registry.get("onSceneReady");
+    if (typeof onSceneReady === "function") onSceneReady();
+  }
+
+  public syncRoomProps(props: { players: number; seat: number | null; names: string[] }): void {
+    if (this.activeMode === "pvp" && props.players !== this.activePlayerCount && props.players >= 2) {
+      this.scene.restart();
+      return;
+    }
+    if (this.multiplayerDriver) {
+      this.multiplayerDriver.setMySeat(props.seat);
+    }
+    this.updateNames(props.names);
   }
 
   public updateNames(names: string[]): void {

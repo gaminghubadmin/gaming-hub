@@ -53,11 +53,6 @@ export class CountdownOverlay {
 
     this.container.add(vsText);
 
-    const step = (tween: Phaser.Tweens.Tween, onCompleteStep: () => void): void => {
-      tween.play();
-      this.scene.time.delayedCall(animDuration(tween.totalDuration), onCompleteStep);
-    };
-
     // VS fade in
     this.scene.tweens.add({
       targets: vsText,

@@ -23,8 +23,14 @@ export class SnakeLadderResultAdapter implements IGameResultAdapter {
 
   public getCurrentScore(state: JsonObject, seat: number): number {
     const s = state as any;
-    if (s.players && s.players[seat]?.position !== undefined) {
-      return Number(s.players[seat].position) || 0;
+    if (Array.isArray(s.players)) {
+      const bySeat = s.players.find((p: any) => p?.seat === seat);
+      if (bySeat?.position !== undefined) {
+        return Number(bySeat.position) || 0;
+      }
+      if (s.players[seat]?.position !== undefined) {
+        return Number(s.players[seat].position) || 0;
+      }
     }
     if (s.scores && s.scores[seat] !== undefined) return Number(s.scores[seat]) || 0;
     return 0;

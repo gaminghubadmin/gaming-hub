@@ -66,10 +66,17 @@ export default class GameManager {
     this.consecutiveSixes = 0;
     this.turnStartTile.clear();
 
+    this.scene.events.off(GameEvents.DICE_ROLLED, this.onDiceRolled, this);
     this.scene.events.on(GameEvents.DICE_ROLLED, this.onDiceRolled, this);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scene.events.off(GameEvents.DICE_ROLLED, this.onDiceRolled, this);
+    });
+
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(false);
+
     this.hud.updateTurn(this.currentPlayer);
     this.players.setActivePlayer(this.currentPlayer);
-    this.dice.setBias("normal");
     this.dice.enable();
   }
 
@@ -233,19 +240,28 @@ export default class GameManager {
     }
 
     const allPlayers = this.players.getPlayers();
-    const bumpedPlayer = allPlayers.find(p => p.id !== actingPlayerId && p.tile === tile);
+    const bumpedPlayers = allPlayers.filter(p => p.id !== actingPlayerId && p.tile === tile);
 
-    if (bumpedPlayer) {
-      this.hud.addLog(`⚔️ ${bumpedPlayer.name} bumped back to start!`);
-      this.players.snapToTile(bumpedPlayer.id, 1, onComplete);
-    } else {
+    if (bumpedPlayers.length === 0) {
       onComplete();
+      return;
+    }
+
+    let remaining = bumpedPlayers.length;
+    for (const bumpedPlayer of bumpedPlayers) {
+      this.hud.addLog(`⚔️ ${bumpedPlayer.name} bumped back to start!`);
+      this.players.snapToTile(bumpedPlayer.id, 1, () => {
+        remaining--;
+        if (remaining <= 0) onComplete();
+      });
     }
   }
 
   private triggerWin(playerName: string): void {
     this.gameOver = true;
     this.dice.disable();
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(true);
     this.scene.events.emit(GameEvents.GAME_OVER, {
       name: playerName,
       history: this.moveHistory,
@@ -260,19 +276,9 @@ export default class GameManager {
       this.consecutiveSixes = 0;
     }
 
-    this.scene.events.emit(GameEvents.TURN_CHANGED, this.currentPlayer);
+    // HUDManager.updateTurn emits GameEvents.TURN_CHANGED for DiceManager sync.
     this.hud.updateTurn(this.currentPlayer);
     this.players.setActivePlayer(this.currentPlayer);
-
-    // Bias check
-    const allPlayers = this.players.getPlayers();
-    const maxTile = Math.max(...allPlayers.map(p => p.tile));
-    const currPlayerTile = allPlayers.find(p => p.id === this.currentPlayer)?.tile ?? 1;
-    if (maxTile - currPlayerTile >= 20) {
-      this.dice.setBias("high");
-    } else {
-      this.dice.setBias("normal");
-    }
 
     // AI auto-roll
     if (this.mode === "ai" && this.currentPlayer === 2) {
@@ -307,6 +313,8 @@ export default class GameManager {
     this.moveHistory = [];
     this.consecutiveSixes = 0;
     this.turnStartTile.clear();
+    const onGameOver = this.scene.registry.get("onGameOver");
+    if (typeof onGameOver === "function") onGameOver(false);
     this.players.reset();
     this.dice.reset();
     this.hud.updateTurn(1);

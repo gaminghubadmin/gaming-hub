@@ -6,17 +6,6 @@ const PANEL_X = 1080;
 const PANEL_W = 560;
 const PANEL_H = 800;
 
-const COLORS = {
-  p1:     0x0284c7, // Sky Cyan
-  p2:     0xe11d48, // Rose Crimson
-  p3:     0x059669, // Emerald Jade
-  p4:     0xd97706, // Amber Gold
-  accent: 0x6366f1, // Electric Indigo
-  bg:     0x080d1a, // Dark Midnight Glass
-  card:   0x0a1020, // Frosted Slate
-  border: 0x1e2d4d, // Bevel Border
-};
-
 const PLAYER_COLORS = [0x38bdf8, 0xf43f5e, 0x10b981, 0xfbbf24];
 const PLAYER_HEX = ["#38bdf8", "#f43f5e", "#10b981", "#fbbf24"];
 
@@ -24,7 +13,13 @@ export class HUDManager {
   private scene: Phaser.Scene;
   private isPortrait = false;
   private turnText!: Phaser.GameObjects.Text;
+  private turnTextBaseY = 74;
   private turnBg!: Phaser.GameObjects.Graphics;
+  private turnTimerText!: Phaser.GameObjects.Text;
+  private turnTimerDeadlineMs: number | null = null;
+  private turnTimerWarningMs = 5000;
+  private turnTimerPaused = false;
+  private turnTimerEvent: Phaser.Time.TimerEvent | null = null;
   private playerTileTexts: Phaser.GameObjects.Text[] = [];
   private playerStatusTexts: Phaser.GameObjects.Text[] = [];
   private playerStatusBgs: Phaser.GameObjects.Graphics[] = [];
@@ -91,7 +86,8 @@ export class HUDManager {
       this.turnBg.setDepth(depth);
       this.drawTurnBanner(0x38bdf8);
 
-      this.turnText = this.scene.add.text(360, 52, "PLAYER 1'S TURN", {
+      this.turnTextBaseY = 52;
+      this.turnText = this.scene.add.text(360, this.turnTextBaseY, "PLAYER 1'S TURN", {
         fontSize: "15px",
         color: "#38bdf8",
         fontFamily: "Outfit, sans-serif",
@@ -104,6 +100,13 @@ export class HUDManager {
           fill: true,
         },
       }).setOrigin(0.5).setDepth(depth + 1);
+
+      this.turnTimerText = this.scene.add.text(552, this.turnTextBaseY, "", {
+        fontSize: "12px",
+        color: "#94a3b8",
+        fontFamily: "Outfit, sans-serif",
+        fontStyle: "bold",
+      }).setOrigin(1, 0.5).setDepth(depth + 2).setVisible(false);
 
       // ── 3. Player Cards at Top (y: 96) ───────────────────────────────────
       const availableW = 660;
@@ -304,7 +307,8 @@ export class HUDManager {
       this.turnBg.setDepth(depth);
       this.drawTurnBanner(0x38bdf8);
 
-      this.turnText = this.scene.add.text(PANEL_X, 74, "PLAYER 1'S TURN", {
+      this.turnTextBaseY = 74;
+      this.turnText = this.scene.add.text(PANEL_X, this.turnTextBaseY, "PLAYER 1'S TURN", {
         fontSize: "21px",
         color: "#38bdf8",
         fontFamily: "Outfit, sans-serif",
@@ -318,6 +322,13 @@ export class HUDManager {
           fill: true,
         },
       }).setOrigin(0.5).setDepth(depth + 1);
+
+      this.turnTimerText = this.scene.add.text(PANEL_X + 230, this.turnTextBaseY, "", {
+        fontSize: "14px",
+        color: "#94a3b8",
+        fontFamily: "Outfit, sans-serif",
+        fontStyle: "bold",
+      }).setOrigin(1, 0.5).setDepth(depth + 2).setVisible(false);
 
       // ── 4. Dice Area Subtitle ───────────────────────────────────────────
       this.scene.add.text(PANEL_X, 118, "✦ DICE CONTROLLER ✦", {
@@ -464,9 +475,68 @@ export class HUDManager {
     }
 
     // ── Listen to movement events ────────────────────────────────────────
-    this.scene.events.on(GameEvents.MOVEMENT_FINISHED, (id: number, tile: number) => {
+    const onMovementFinished = (id: number, tile: number) => {
       this.updatePlayerTile(id, tile);
+    };
+    this.scene.events.on(GameEvents.MOVEMENT_FINISHED, onMovementFinished);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scene.events.off(GameEvents.MOVEMENT_FINISHED, onMovementFinished);
+      this.stopTurnTimer();
     });
+  }
+
+  /** Show or hide a live countdown badge in the turn banner (used in multiplayer). */
+  setTurnTimer(remainingMs: number | null, warningThresholdMs = 5000, paused = false): void {
+    this.turnTimerWarningMs = warningThresholdMs;
+    this.turnTimerPaused = paused;
+
+    if (!this.turnTimerText) return;
+
+    if (paused) {
+      this.stopTurnTimer();
+      this.turnTimerText.setText("⏸ PAUSED").setColor("#fbbf24").setVisible(true);
+      return;
+    }
+
+    if (remainingMs == null || remainingMs <= 0) {
+      this.stopTurnTimer();
+      this.turnTimerText.setVisible(false);
+      return;
+    }
+
+    this.turnTimerDeadlineMs = Date.now() + remainingMs;
+    this.renderTurnTimer();
+
+    if (!this.turnTimerEvent) {
+      this.turnTimerEvent = this.scene.time.addEvent({
+        delay: 250,
+        loop: true,
+        callback: () => this.renderTurnTimer(),
+      });
+    }
+  }
+
+  private renderTurnTimer(): void {
+    if (!this.turnTimerText || this.turnTimerPaused) return;
+    if (this.turnTimerDeadlineMs == null) {
+      this.turnTimerText.setVisible(false);
+      return;
+    }
+    const remMs = Math.max(0, this.turnTimerDeadlineMs - Date.now());
+    const secs = Math.ceil(remMs / 1000);
+    const isWarn = remMs <= this.turnTimerWarningMs;
+    this.turnTimerText
+      .setText(`⏱ ${secs}s`)
+      .setColor(isWarn ? "#f87171" : "#cbd5e1")
+      .setVisible(true);
+  }
+
+  private stopTurnTimer(): void {
+    this.turnTimerDeadlineMs = null;
+    if (this.turnTimerEvent) {
+      this.turnTimerEvent.remove(false);
+      this.turnTimerEvent = null;
+    }
   }
 
   private drawStatusPill(g: Phaser.GameObjects.Graphics, cx: number, cy: number, active: boolean, isPortrait = false): void {
@@ -648,22 +718,26 @@ export class HUDManager {
       return;
     }
 
-    // Animated turn transition
+    // Animated turn transition — always anchored to turnTextBaseY so rapid updates never drift.
+    this.scene.tweens.killTweensOf(this.turnText);
+    this.turnText.setAlpha(1);
+    this.turnText.y = this.turnTextBaseY;
+
     this.scene.tweens.add({
       targets: this.turnText,
       alpha: 0,
-      y: this.turnText.y - 6,
+      y: this.turnTextBaseY - 6,
       duration: animDuration(140),
       ease: "Sine.In",
       onComplete: () => {
         this.turnText.setText(`${name}'S TURN`);
         this.turnText.setColor(color);
         this.drawTurnBanner(colorInt);
-        this.turnText.y += 12;
+        this.turnText.y = this.turnTextBaseY + 6;
         this.scene.tweens.add({
           targets: this.turnText,
           alpha: 1,
-          y: this.turnText.y - 6,
+          y: this.turnTextBaseY,
           duration: animDuration(140),
           ease: "Sine.Out",
         });

@@ -7,6 +7,7 @@ import type DiceManager from "./DiceManager";
 import type { HUDManager } from "./HUDManager";
 import type { SnakeManager } from "./SnakeManager";
 import type { LadderManager } from "./LadderManager";
+import type { MoveHistoryEntry } from "./GameManager";
 import type FeedbackText from "../ui/FeedbackText";
 import type WinnerPopup from "../ui/WinnerPopup";
 import type { WinnerInfo } from "../../../../store/multiplayerStore";
@@ -18,6 +19,11 @@ interface RemotePlayerState {
   finished: boolean;
 }
 
+interface RemoteTurnTimerConfig {
+  turnDurationMs?: number;
+  warningThresholdMs?: number;
+}
+
 interface RemoteState {
   phase?: string;
   currentSeat?: number;
@@ -26,6 +32,11 @@ interface RemoteState {
   logs?: string[];
   winnerSeats?: number[];
   finished?: boolean;
+  paused?: boolean;
+  turnNumber?: number;
+  turnRemainingMs?: number;
+  turnStartedAtMs?: number | null;
+  turnTimerConfig?: RemoteTurnTimerConfig | null;
 }
 
 interface RemoteEvent {
@@ -35,6 +46,12 @@ interface RemoteEvent {
   to?: number;
   bumpedSeat?: number;
   dice?: number;
+}
+
+interface QueuedSnapshot {
+  state: unknown;
+  events: { type: string }[] | undefined;
+  winner: WinnerInfo | null;
 }
 
 /**
@@ -52,12 +69,15 @@ export default class MultiplayerDriver {
   private ladderManager: LadderManager;
   private feedback: FeedbackText;
   private winnerPopup: WinnerPopup;
-  private readonly mySeat: number | null;
+  private mySeat: number | null;
 
   private lastState: RemoteState | null = null;
   private pendingWin = false;
   private winShown = false;
   private destroyed = false;
+  private isAnimating = false;
+  private queuedSnapshot: QueuedSnapshot | null = null;
+  private moveHistory: MoveHistoryEntry[] = [];
   private unsubscribe: (() => void) | null = null;
 
   constructor(
@@ -84,6 +104,15 @@ export default class MultiplayerDriver {
     this.mySeat = mySeat;
   }
 
+  /** Update local seat dynamically when room state finishes hydrating after mount. */
+  setMySeat(seat: number | null): void {
+    if (this.mySeat === seat || this.destroyed) return;
+    this.mySeat = seat;
+    if (this.lastState && !this.isAnimating) {
+      this.updateDice(this.lastState);
+    }
+  }
+
   start(): void {
     this.dice.setOnRoll(() => this.onRoll());
 
@@ -108,6 +137,8 @@ export default class MultiplayerDriver {
 
   stop(): void {
     this.destroyed = true;
+    this.isAnimating = false;
+    this.queuedSnapshot = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.dice.setOnRoll(null);
@@ -117,15 +148,37 @@ export default class MultiplayerDriver {
     return this.players.getPlayer(seat + 1)?.name ?? `Player ${seat + 1}`;
   }
 
+  private notifyGameOver(isOver: boolean): void {
+    const cb = this.scene.registry?.get("onGameOver");
+    if (typeof cb === "function") cb(isOver);
+  }
+
   private onRoll(): void {
     this.dice.disable();
     void useMultiplayerStore.getState().sendGameAction({ type: "roll" }).then((res) => {
-      if (!res.ok && res.error) this.hud.addLog(res.error);
+      if (this.destroyed) return;
+      if (!res.ok) {
+        if (res.error) this.hud.addLog(res.error);
+        // Re-sync dice state so transient rejections never permanently lock the turn.
+        if (this.lastState && !this.isAnimating) {
+          this.updateDice(this.lastState);
+        }
+      }
     });
   }
 
-  private applySnapshot(state: unknown, events: { type: string }[] | undefined, winner: WinnerInfo | null): void {
+  private applySnapshot(
+    state: unknown,
+    events: { type: string }[] | undefined,
+    winner: WinnerInfo | null,
+  ): void {
     if (!state || this.destroyed) return;
+
+    // Serialize incoming snapshots so overlapping turns never launch competing tweens.
+    if (this.isAnimating) {
+      this.queuedSnapshot = { state, events, winner };
+      return;
+    }
 
     const s = state as RemoteState;
     const evs = (events ?? []) as RemoteEvent[];
@@ -139,16 +192,28 @@ export default class MultiplayerDriver {
       !s.finished;
     if (freshStart) {
       this.winShown = false;
+      this.pendingWin = false;
+      this.moveHistory = [];
+      this.notifyGameOver(false);
       this.winnerPopup.hide();
       // Kill any stale tweens from a previous game
       this.scene.tweens.killAll();
       for (const p of s.players ?? []) {
         this.players.placeAt(p.seat + 1, 1);
+        this.hud.updatePlayerTile(p.seat + 1, 1);
       }
     }
 
     const hasWin =
-      evs.some((e) => e.type === "win") || (winner?.winnerSeats?.length ?? 0) > 0;
+      evs.some((e) =>
+        e.type === "win" ||
+        e.type === "resign" ||
+        e.type === "turn-timeout" ||
+        e.type === "match-timeout" ||
+        e.type === "draw-accept",
+      ) ||
+      Boolean(s.finished) ||
+      winner != null;
     this.pendingWin = hasWin;
 
     if (s.dice != null) {
@@ -157,33 +222,100 @@ export default class MultiplayerDriver {
     }
 
     const moveEvent = evs.find((e) => e.type === "move");
+    const threeSixesEvent = evs.find((e) => e.type === "three-sixes");
+    const moveBlockedEvent = evs.find((e) => e.type === "move-blocked");
+
+    if (threeSixesEvent && threeSixesEvent.seat != null) {
+      const actor = threeSixesEvent.seat;
+      const actorReady = this.players.getPlayer(actor + 1) !== undefined;
+      this.recordHistory(actor, s.dice ?? 6, threeSixesEvent.from ?? 1, threeSixesEvent.to ?? 1, "no-move");
+      if (actorReady) {
+        this.isAnimating = true;
+        const fromPos = this.board.getTilePosition(threeSixesEvent.from ?? 1);
+        this.feedback.threeSixes(fromPos.x, fromPos.y);
+        const destTile = threeSixesEvent.to ?? 1;
+        this.scene.time.delayedCall(animDuration(350), () => {
+          if (this.destroyed) return;
+          this.players.snapToTile(actor + 1, destTile, () => {
+            if (this.destroyed) return;
+            this.finalize(this.lastState as RemoteState);
+          });
+        });
+        return;
+      }
+    }
+
+    if (moveBlockedEvent && moveBlockedEvent.seat != null) {
+      const actor = moveBlockedEvent.seat;
+      const fromTile = moveBlockedEvent.from ?? 1;
+      this.recordHistory(actor, moveBlockedEvent.dice ?? s.dice ?? 0, fromTile, fromTile, "no-move");
+      const pos = this.board.getTilePosition(fromTile);
+      this.feedback.overshoot(pos.x, pos.y);
+      this.isAnimating = true;
+      this.scene.time.delayedCall(animDuration(450), () => {
+        if (this.destroyed) return;
+        this.finalize(this.lastState as RemoteState);
+      });
+      return;
+    }
+
     const actor = moveEvent?.seat ?? -1;
     const actorReady = this.players.getPlayer(actor + 1) !== undefined;
 
     if (moveEvent && actorReady) {
+      this.isAnimating = true;
       const from = moveEvent.from ?? prev?.players?.find((p) => p.seat === actor)?.position ?? 1;
       const to = moveEvent.to ?? from;
       const steps = Math.max(0, to - from);
 
+      const ladderEv = evs.find((e) => e.type === "ladder");
+      const snakeEv = evs.find((e) => e.type === "snake");
+      this.recordHistory(
+        actor,
+        moveEvent.dice ?? s.dice ?? steps,
+        from,
+        ladderEv?.to ?? snakeEv?.to ?? to,
+        ladderEv ? "ladder" : snakeEv ? "snake" : "normal",
+      );
+
       this.players.placeAt(actor + 1, from);
       if (steps > 0) {
-        this.players.movePlayer(actor + 1, steps, () => this.resolveMove(actor, evs));
+        this.players.movePlayer(actor + 1, steps, () => {
+          if (this.destroyed) return;
+          this.resolveMove(actor, evs);
+        });
       } else {
         this.resolveMove(actor, evs);
       }
       return;
     }
 
-    // No animated move (initial sync, reconnect, rematch): place tokens directly.
+    // No animated move (initial sync, reconnect, rematch, resign, timeout): place tokens directly.
     this.finalize(s);
   }
 
+  private recordHistory(
+    seat: number,
+    rolled: number,
+    from: number,
+    to: number,
+    event: MoveHistoryEntry["event"],
+  ): void {
+    this.moveHistory.push({
+      playerName: this.seatName(seat),
+      rolled,
+      from,
+      to,
+      event,
+    });
+  }
+
   private resolveMove(seat: number, evs: RemoteEvent[]): void {
+    if (this.destroyed) return;
     const playerId = seat + 1;
     const reduced = prefersReducedMotion();
     const ladder = evs.find((e) => e.type === "ladder");
     const snake = evs.find((e) => e.type === "snake");
-    const rollback = evs.find((e) => e.type === "rollback");
 
     if (ladder && ladder.to != null) {
       this.hud.addLog(`🪜 ${this.seatName(seat)} climbs a ladder to ${ladder.to}`);
@@ -196,13 +328,16 @@ export default class MultiplayerDriver {
       if (!reduced) {
         const path = this.ladderManager.getLadderPath(ladder.from ?? 0, this.board);
         this.scene.time.delayedCall(animDuration(ANIM.ladderPause), () => {
+          if (this.destroyed) return;
           if (path.length > 0) {
             this.players.animateAlongPath(playerId, path, () => {
+              if (this.destroyed) return;
               this.ladderManager.unhighlightAll(this.scene);
               this.afterMovement(evs);
             });
           } else {
             this.players.snapToTile(playerId, ladder.to!, () => {
+              if (this.destroyed) return;
               this.ladderManager.unhighlightAll(this.scene);
               this.afterMovement(evs);
             });
@@ -212,6 +347,7 @@ export default class MultiplayerDriver {
       }
 
       this.players.snapToTile(playerId, ladder.to, () => {
+        if (this.destroyed) return;
         this.ladderManager.unhighlightAll(this.scene);
         this.afterMovement(evs);
       });
@@ -229,13 +365,16 @@ export default class MultiplayerDriver {
       if (!reduced) {
         const path = this.snakeManager.getSnakePath(snake.from ?? 0, this.board);
         this.scene.time.delayedCall(animDuration(ANIM.snakePause), () => {
+          if (this.destroyed) return;
           if (path.length > 0) {
             this.players.animateAlongPath(playerId, path, () => {
+              if (this.destroyed) return;
               this.snakeManager.animateHighlightOut(this.scene);
               this.afterMovement(evs);
             });
           } else {
             this.players.snapToTile(playerId, snake.to!, () => {
+              if (this.destroyed) return;
               this.snakeManager.animateHighlightOut(this.scene);
               this.afterMovement(evs);
             });
@@ -245,26 +384,34 @@ export default class MultiplayerDriver {
       }
 
       this.players.snapToTile(playerId, snake.to, () => {
+        if (this.destroyed) return;
         this.snakeManager.animateHighlightOut(this.scene);
         this.afterMovement(evs);
       });
       return;
     }
 
-    if (rollback) {
-      this.hud.addLog(`${this.seatName(seat)} couldn't move past ${rollback.from ?? 1}`);
-    }
-
     this.afterMovement(evs);
   }
 
   private afterMovement(evs: RemoteEvent[]): void {
-    const bump = evs.find((e) => e.type === "bump");
-    const complete = () => this.finalize(this.lastState as RemoteState);
+    if (this.destroyed) return;
+    const bumps = evs.filter((e) => e.type === "bump" && e.bumpedSeat != null);
+    const complete = () => {
+      if (this.destroyed) return;
+      this.finalize(this.lastState as RemoteState);
+    };
 
-    if (bump && bump.bumpedSeat != null) {
-      this.hud.addLog(`⚔️ ${this.seatName(bump.seat ?? 0)} bumped ${this.seatName(bump.bumpedSeat)} back to start!`);
-      this.players.snapToTile(bump.bumpedSeat + 1, 1, complete);
+    if (bumps.length > 0) {
+      let remaining = bumps.length;
+      for (const bump of bumps) {
+        const bumpedSeat = bump.bumpedSeat!;
+        this.hud.addLog(`⚔️ ${this.seatName(bump.seat ?? 0)} bumped ${this.seatName(bumpedSeat)} back to start!`);
+        this.players.snapToTile(bumpedSeat + 1, 1, () => {
+          remaining--;
+          if (remaining <= 0) complete();
+        });
+      }
       return;
     }
 
@@ -272,26 +419,57 @@ export default class MultiplayerDriver {
   }
 
   private finalize(s: RemoteState): void {
-    if (!s) return;
+    this.isAnimating = false;
+    if (!s || this.destroyed) return;
 
-    // Correct any drift against the authoritative positions.
+    // Correct any drift against the authoritative positions and keep HUD tiles exact.
     for (const p of s.players ?? []) {
       const player = this.players.getPlayer(p.seat + 1);
       if (player && player.tile !== p.position) {
         this.players.snapToTile(p.seat + 1, p.position);
       }
+      this.hud.updatePlayerTile(p.seat + 1, p.position);
     }
 
     this.hud.updateTurn((s.currentSeat ?? 0) + 1);
     this.players.setActivePlayer((s.currentSeat ?? 0) + 1);
     if (s.logs) this.hud.setLogs(s.logs);
 
+    this.syncTurnTimer(s);
     this.updateDice(s);
     this.scheduleWin(s);
+
+    // Drain any snapshot that arrived while animations were playing.
+    if (this.queuedSnapshot) {
+      const next = this.queuedSnapshot;
+      this.queuedSnapshot = null;
+      this.applySnapshot(next.state, next.events, next.winner);
+    }
+  }
+
+  private syncTurnTimer(s: RemoteState): void {
+    const finished = Boolean(s.finished) || (s.winnerSeats?.length ?? 0) > 0;
+    if (finished) {
+      this.hud.setTurnTimer(null);
+      return;
+    }
+    if (s.paused) {
+      this.hud.setTurnTimer(null, 5000, true);
+      return;
+    }
+    const warningMs = s.turnTimerConfig?.warningThresholdMs ?? 5000;
+    if (typeof s.turnRemainingMs === "number") {
+      this.hud.setTurnTimer(s.turnRemainingMs, warningMs, false);
+    } else if (s.turnTimerConfig?.turnDurationMs && s.turnStartedAtMs != null) {
+      const rem = Math.max(0, s.turnStartedAtMs + s.turnTimerConfig.turnDurationMs - Date.now());
+      this.hud.setTurnTimer(rem, warningMs, false);
+    } else {
+      this.hud.setTurnTimer(null);
+    }
   }
 
   private updateDice(s: RemoteState): void {
-    const finished = s.finished || (s.winnerSeats?.length ?? 0) > 0;
+    const finished = Boolean(s.finished) || (s.winnerSeats?.length ?? 0) > 0;
 
     if (this.mySeat == null) {
       this.dice.disable();
@@ -301,6 +479,12 @@ export default class MultiplayerDriver {
 
     if (finished) {
       this.dice.disable();
+      return;
+    }
+
+    if (s.paused) {
+      this.dice.disable();
+      this.dice.setPrompt("Match Paused");
       return;
     }
 
@@ -325,15 +509,31 @@ export default class MultiplayerDriver {
     if (seats.length === 0 && !s.finished && !storeWinner) return;
 
     this.winShown = true;
+    this.notifyGameOver(true);
+
+    const playerCount = s.players?.length ?? 2;
+    const isDraw =
+      seats.length === 0 ||
+      (seats.length > 1 && seats.length >= playerCount);
+    const isSpectator = this.mySeat == null;
     const winnerSeat = seats[0] ?? 0;
-    const won = this.mySeat != null && winnerSeat === this.mySeat;
+    const won = !isDraw && !isSpectator && seats.includes(this.mySeat!);
     const name = this.seatName(winnerSeat);
 
+    this.scene.events.emit(GameEvents.PLAYER_WIN, { winnerSeat, won, isDraw, isSpectator });
+
     this.scene.time.delayedCall(animDuration(700), () => {
-      this.winnerPopup.show(name, [], { mode: "multiplayer", won });
+      if (this.destroyed) return;
+      this.winnerPopup.show(name, this.moveHistory, {
+        mode: "multiplayer",
+        won,
+        isDraw,
+        isSpectator,
+      });
       this.winnerPopup.setActions(
-        () => this.rematch(),
+        isSpectator ? null : () => this.rematch(),
         () => this.close(),
+        { hidePlayAgain: isSpectator },
       );
     });
   }
@@ -341,7 +541,13 @@ export default class MultiplayerDriver {
   private rematch(): void {
     this.lastState = null;
     this.winShown = false;
-    void useMultiplayerStore.getState().rematch();
+    this.pendingWin = false;
+    const store = useMultiplayerStore.getState();
+    if (typeof store.requestRematch === "function") {
+      void store.requestRematch();
+    } else if (typeof store.rematch === "function") {
+      void store.rematch();
+    }
   }
 
   private close(): void {
