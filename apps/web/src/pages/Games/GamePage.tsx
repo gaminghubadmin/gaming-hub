@@ -96,7 +96,9 @@ export const GamePage: React.FC = () => {
 
   if (mode === 'multiplayer' && !isExiting) {
     const canPlayOnline =
-      !!room && room.gameId === gameId && (room.status === 'playing' || room.status === 'ended');
+      !!room &&
+      room.gameId === gameId &&
+      (room.status === 'playing' || room.status === 'ended' || room.status === 'starting');
     if (!canPlayOnline) {
       return <Navigate to={`/lobby/${gameId}`} replace state={{ mode, stake }} />;
     }

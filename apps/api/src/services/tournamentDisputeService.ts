@@ -68,11 +68,14 @@ export async function createTournamentDispute(
     }
   }
 
-  // Validate optional evidence URLs - reject executable/dangerous file extensions
+  // Validate optional evidence URLs - require http(s) protocol and reject executable/dangerous file extensions
   const FORBIDDEN_EXTENSIONS = [".exe", ".bat", ".cmd", ".sh", ".js", ".py", ".bin", ".vbs", ".msi", ".scr", ".com"];
   for (const url of evidenceUrls) {
     try {
       const parsed = new URL(url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new AppError("INVALID_EVIDENCE", "Evidence URLs must use http or https protocol.", 400);
+      }
       const pathname = parsed.pathname.toLowerCase();
       for (const ext of FORBIDDEN_EXTENSIONS) {
         if (pathname.endsWith(ext)) {
@@ -85,13 +88,19 @@ export async function createTournamentDispute(
     }
   }
 
-  // Prevent duplicate active disputes for this (matchId, userId)
+  // Prevent duplicate or re-opened disputes for this (matchId, userId)
   const existingDispute = await prisma.tournamentDispute.findUnique({
     where: { matchId_userId: { matchId, userId } },
   });
 
-  if (existingDispute && (existingDispute.status === "OPEN" || existingDispute.status === "UNDER_REVIEW")) {
-    throw new AppError("DISPUTE_ALREADY_EXISTS", "You already have an active dispute open for this match", 409);
+  if (existingDispute) {
+    throw new AppError(
+      "DISPUTE_ALREADY_EXISTS",
+      existingDispute.status === "OPEN" || existingDispute.status === "UNDER_REVIEW"
+        ? "You already have an active dispute open for this match"
+        : "A dispute for this match has already been resolved and cannot be reopened",
+      409,
+    );
   }
 
   // Calculate total rounds to determine priority

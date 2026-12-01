@@ -343,8 +343,10 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     next.strikerAtShotStart = { ...next.striker };
 
     const speed = action.power * CARROM_MAX_SHOT_SPEED;
-    next.striker.vx = Math.cos(action.angle) * speed;
-    next.striker.vy = Math.sin(action.angle) * speed;
+    const initialVx = Math.cos(action.angle) * speed;
+    const initialVy = Math.sin(action.angle) * speed;
+    next.striker.vx = initialVx;
+    next.striker.vy = initialVy;
     next.striker.placed = true;
     next.strikerPlacementPhase = false;
 
@@ -365,7 +367,7 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
       shooterSeat: seat,
       serverTimestamp: now,
       strikerStartWorld: next.strikerAtShotStart,
-      strikerVelocityWorld: { vx: next.striker.vx, vy: next.striker.vy },
+      strikerVelocityWorld: { vx: initialVx, vy: initialVy },
       shotPower: action.power,
       shotDirectionWorld: action.angle,
     });

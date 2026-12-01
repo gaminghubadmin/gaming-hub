@@ -466,7 +466,11 @@ describe('private room Socket.IO lifecycle', () => {
     expect((await action(host, { type: 'resume' })).data.ok).toBe(true);
     expect(engine.currentClockDeadline).toBeNull();
     // Advance one missed ball through the real physics loop and check both clients.
-    engine.state.ball.x = 620; engine.state.ball.vx = 5;
+    engine.state.ball.x = 620;
+    engine.state.ball.vx = 5;
+    engine.state.ball.lastHitter = 0;
+    engine.state.ball.currentRallyState = 'rally';
+    engine.state.ball.bounceCountAfterHit = 1;
     await vi.waitFor(() => {
       expect(states.at(-1)?.state.players[0].score).toBe(1);
       expect(guestStates.at(-1)?.state.players[0].score).toBe(1);

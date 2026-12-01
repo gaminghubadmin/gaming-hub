@@ -164,6 +164,12 @@ export default class MultiplayerDriver {
           this.updateDice(this.lastState);
         }
       }
+    }).catch(() => {
+      if (this.destroyed) return;
+      this.hud.addLog("Connection interrupted — retry your roll.");
+      if (this.lastState && !this.isAnimating) {
+        this.updateDice(this.lastState);
+      }
     });
   }
 
@@ -511,10 +517,7 @@ export default class MultiplayerDriver {
     this.winShown = true;
     this.notifyGameOver(true);
 
-    const playerCount = s.players?.length ?? 2;
-    const isDraw =
-      seats.length === 0 ||
-      (seats.length > 1 && seats.length >= playerCount);
+    const isDraw = seats.length !== 1;
     const isSpectator = this.mySeat == null;
     const winnerSeat = seats[0] ?? 0;
     const won = !isDraw && !isSpectator && seats.includes(this.mySeat!);
@@ -542,12 +545,7 @@ export default class MultiplayerDriver {
     this.lastState = null;
     this.winShown = false;
     this.pendingWin = false;
-    const store = useMultiplayerStore.getState();
-    if (typeof store.requestRematch === "function") {
-      void store.requestRematch();
-    } else if (typeof store.rematch === "function") {
-      void store.rematch();
-    }
+    void useMultiplayerStore.getState().requestRematch();
   }
 
   private close(): void {

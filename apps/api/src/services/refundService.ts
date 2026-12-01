@@ -44,6 +44,7 @@ export class RefundService {
       userId: params.userId,
       referenceId: params.matchId,
       handler: async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'game-match:' + params.matchId}))`;
         const match = await tx.match.findUnique({
           where: { id: params.matchId },
           include: { players: true },
@@ -213,26 +214,37 @@ export class RefundService {
           };
         }
 
-        // Check if already refunded in ledger
-        const existingRefund = await tx.transaction.findFirst({
-          where: {
-            userId: params.userId,
-            referenceId: params.tournamentId,
-            referenceType: "TOURNAMENT_ENTRY",
-            type: "CREDIT",
-          },
-        });
+        // Check if already refunded in ledger (compare total debits vs credits to support re-registration)
+        const [debitCount, credits] = await Promise.all([
+          tx.transaction.count({
+            where: {
+              userId: params.userId,
+              referenceId: params.tournamentId,
+              referenceType: "TOURNAMENT_ENTRY",
+              type: "DEBIT",
+            },
+          }),
+          tx.transaction.findMany({
+            where: {
+              userId: params.userId,
+              referenceId: params.tournamentId,
+              referenceType: "TOURNAMENT_ENTRY",
+              type: "CREDIT",
+            },
+            orderBy: { createdAt: "desc" },
+          }),
+        ]);
 
-        if (existingRefund) {
+        if (credits.length >= debitCount && credits[0]) {
           return {
             ok: true,
             userId: params.userId,
             referenceId: params.tournamentId,
             referenceType: "TOURNAMENT" as const,
             status: "ALREADY_REFUNDED" as const,
-            refundAmount: existingRefund.amount,
+            refundAmount: credits[0].amount,
             reason,
-            transactionId: existingRefund.id,
+            transactionId: credits[0].id,
           };
         }
 
@@ -370,6 +382,9 @@ export class RefundService {
 
     if (!tournament) {
       throw new AppError("NOT_FOUND", "Tournament not found", 404);
+    }
+    if (tournament.status === "SETTLED" || tournament.status === "COMPLETED") {
+      throw new AppError("CONFLICT", "Cannot cancel and refund a completed or settled tournament", 409);
     }
 
     // Find all users who paid entry fee

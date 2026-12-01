@@ -664,7 +664,7 @@ async function main(): Promise<void> {
     if (distributed) {
       socket.use((packet, next) => {
         const [event, payload, ack] = packet;
-        const queueEvent = ["matchmaking:join", "game:join-queue", "matchmaking:leave", "game:leave-queue"].includes(event);
+        const queueEvent = ["matchmaking:join", "game:join-queue", "matchmaking:leave", "game:leave-queue", "game:cancel-queue"].includes(event);
         if (!DISTRIBUTED_ROOM_EVENTS.has(event) && !queueEvent) { next(); return; }
         const command = { event, payload: payload ?? {}, playerId: user.userId, socketId: socket.id,
           user: { username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl },
@@ -1116,6 +1116,7 @@ async function main(): Promise<void> {
       }, 1000));
 
       if (distributed) {
+        void sharedMatchmaking?.leave(user.userId).catch(() => undefined);
         void durableStore.findPlayer(user.userId).then(room => room ? distributed!.route({ event: "disconnect", roomId: room.id,
           playerId: user.userId, socketId: socket.id, user: {}, payload: {} }) : undefined)
           .catch(() => logger.warn({ userId: user.userId }, "Disconnect awaiting owner recovery"));

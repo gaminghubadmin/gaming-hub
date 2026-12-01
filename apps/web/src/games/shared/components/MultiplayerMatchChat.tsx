@@ -27,7 +27,7 @@ export function MultiplayerMatchChat() {
   const [floats, setFloats] = useState<FloatEmoji[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const counterRef = useRef(0);
-  const seenRef = useRef(0);
+  const seenIdsRef = useRef<Set<string>>(new Set());
   const lastTypingSentRef = useRef(0);
   const typedOnceRef = useRef(false);
 
@@ -36,13 +36,18 @@ export function MultiplayerMatchChat() {
   }, [messages, typing]);
 
   useEffect(() => {
-    for (let i = seenRef.current; i < emojis.length; i++) {
-      const emoji = emojis[i];
+    for (const emoji of emojis) {
+      const id = `${emoji.createdAt}:${emoji.userId}:${emoji.emoji}`;
+      if (seenIdsRef.current.has(id)) continue;
+      seenIdsRef.current.add(id);
+      if (seenIdsRef.current.size > 100) {
+        const oldest = seenIdsRef.current.values().next().value;
+        if (oldest) seenIdsRef.current.delete(oldest);
+      }
       const key = ++counterRef.current;
       setFloats((prev) => [...prev.slice(-4), { key, senderName: emoji.senderName, emoji: emoji.emoji }]);
       setTimeout(() => setFloats((prev) => prev.filter((f) => f.key !== key)), 2400);
     }
-    seenRef.current = emojis.length;
   }, [emojis]);
 
   const notifyTyping = () => {

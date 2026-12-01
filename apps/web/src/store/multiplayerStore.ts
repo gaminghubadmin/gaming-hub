@@ -195,6 +195,9 @@ function clearRoom(set: (partial: Partial<MultiplayerState>) => void) {
     mySeat: null,
     isSpectator: false,
     messages: [],
+    emojis: [],
+    notifications: [],
+    activeNotification: null,
     gameState: null,
     authoritativeState: null,
     lastEvents: [],
@@ -454,7 +457,18 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
           return;
         }
 
-        // 2. If incomingStateVersion >= currentStateVersion -> APPLY
+        // 2. If incomingStateVersion > currentStateVersion + 1 -> REQUEST FULL SYNC (and still apply latest)
+        if (currentVersion > 0 && isStateVersionGap(incomingVersion, currentVersion)) {
+          console.warn("[STATE] DESYNC_DETECTED", {
+            incomingVersion,
+            currentVersion,
+            gap: incomingVersion - currentVersion,
+            matchId: authoritativeState.matchId,
+          });
+          void get().requestFullStateSync(authoritativeState.matchId);
+        }
+
+        // 3. If incomingStateVersion >= currentStateVersion -> APPLY
         if (incomingVersion >= currentVersion || currentVersion === 0) {
           if (import.meta.env.DEV) console.log("[STATE] APPLIED", {
             stateVersion: incomingVersion,
@@ -474,17 +488,6 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
             renderKey: (get().renderKey || 0) + 1,
           });
           return;
-        }
-
-        // 3. If incomingStateVersion > currentStateVersion + 1 -> REQUEST FULL SYNC
-        if (isStateVersionGap(incomingVersion, currentVersion)) {
-          console.warn("[STATE] DESYNC_DETECTED", {
-            incomingVersion,
-            currentVersion,
-            gap: incomingVersion - currentVersion,
-            matchId: authoritativeState.matchId,
-          });
-          void get().requestFullStateSync(authoritativeState.matchId);
         }
       });
 
@@ -521,7 +524,7 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
             winnerSeats: payload.winnerSeats || [],
             winnerIds: payload.winner ? [payload.winner] : [],
           },
-          gameState: (payload.finalState as any) ?? get().gameState,
+          gameState: payload.finalState ? unpackCarromState(payload.finalState as any) : get().gameState,
           matchId: payload.matchId,
           disconnectGrace: null,
           matchTimerWarning: null,
@@ -881,6 +884,7 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
     roomLeaveOperation = null;
     departedRooms.clear();
     departedMatches.clear();
+    actionSequences.clear();
     set({
       socket: null,
       status: "idle",
@@ -1089,7 +1093,12 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
     const sequence = Math.max(actionSequences.get(scope) ?? 0, accepted) + 1;
     actionSequences.set(scope, sequence);
     const orderedAction = { ...action, actionId: action.actionId ?? safeRandomUUID(), clientSequence: sequence };
-    const res = await actionSocket.emitWithAck("game:action", { roomId: room.id, matchId, action: orderedAction });
+    let res: any;
+    try {
+      res = await actionSocket.emitWithAck("game:action", { roomId: room.id, matchId, action: orderedAction });
+    } catch {
+      return { ok: false, error: "Action timed out — please retry" };
+    }
     
     if (!res.ok) {
       const errMsg = (res as { error?: { message: string } }).error?.message ?? "Action failed";
@@ -1148,7 +1157,7 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
             matchTimerWarning: null, countdown: null,
           } : {}),
           matchId,
-          gameState: full.gameState,
+          gameState: unpackCarromState(full.gameState),
           authoritativeState: full,
           lastStateVersion: res.data.stateVersion,
           actionSequence: res.data.actionSequence,

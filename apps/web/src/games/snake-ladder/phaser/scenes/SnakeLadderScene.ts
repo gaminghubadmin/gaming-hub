@@ -161,41 +161,51 @@ export default class SnakeLadderScene extends Phaser.Scene {
       this.countdown.show(names, count, startGame);
     }
 
-    // ── 13. Event bindings ────────────────────────────────────────────────
-    this.events.on(GameEvents.DICE_ROLL_STARTED, () => {
-      this.audio.play("roll");
-    });
-
-    this.events.on(GameEvents.TILE_REACHED, () => {
-      this.audio.play("move");
-    });
-
-    this.events.on(GameEvents.SNAKE_HIT, (_playerId: number, from: number, _to: number) => {
+    // ── 13. Event bindings (cleaned up on SHUTDOWN to prevent duplicate listeners after restart) ──
+    const onDiceRollStarted = () => { this.audio.play("roll"); };
+    const onTileReached = () => { this.audio.play("move"); };
+    const onSnakeHit = (_playerId: number, from: number, _to: number) => {
       this.audio.play("snake");
       const fromPos = this.board.getTilePosition(from);
       this.particles.burstAt(fromPos.x, fromPos.y, reduced ? 10 : 20);
-    });
-
-    this.events.on(GameEvents.LADDER_CLIMB, (_playerId: number, from: number, _to: number) => {
+    };
+    const onLadderClimb = (_playerId: number, from: number, _to: number) => {
       this.audio.play("ladder");
       const fromPos = this.board.getTilePosition(from);
       this.particles.tileSparkle(fromPos.x, fromPos.y, 0x10b981);
-    });
-
-    this.events.on(GameEvents.GAME_OVER, (payload: { name: string; history: MoveHistoryEntry[] }) => {
+    };
+    const onGameOver = (payload: { name: string; history: MoveHistoryEntry[] }) => {
       this.audio.play("win");
       this.time.delayedCall(animDuration(600), () => {
         this.winnerPopup.show(payload.name, payload.history);
       });
-    });
-
-    this.events.on(GameEvents.PLAYER_WIN, () => {
-      this.audio.play("win");
-    });
-
-    this.events.on(GameEvents.MOVEMENT_FINISHED, (playerId: number, tile: number) => {
+    };
+    const onPlayerWin = (payload?: { won?: boolean; isDraw?: boolean; isSpectator?: boolean }) => {
+      if (!payload || payload.won) {
+        this.audio.play("win");
+      }
+    };
+    const onMovementFinished = (playerId: number, tile: number) => {
       const color = PLAYER_COLORS[(playerId - 1) % PLAYER_COLORS.length] ?? 0xffffff;
       this.board.highlightTile(tile, color);
+    };
+
+    this.events.on(GameEvents.DICE_ROLL_STARTED, onDiceRollStarted);
+    this.events.on(GameEvents.TILE_REACHED, onTileReached);
+    this.events.on(GameEvents.SNAKE_HIT, onSnakeHit);
+    this.events.on(GameEvents.LADDER_CLIMB, onLadderClimb);
+    this.events.on(GameEvents.GAME_OVER, onGameOver);
+    this.events.on(GameEvents.PLAYER_WIN, onPlayerWin);
+    this.events.on(GameEvents.MOVEMENT_FINISHED, onMovementFinished);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.events.off(GameEvents.DICE_ROLL_STARTED, onDiceRollStarted);
+      this.events.off(GameEvents.TILE_REACHED, onTileReached);
+      this.events.off(GameEvents.SNAKE_HIT, onSnakeHit);
+      this.events.off(GameEvents.LADDER_CLIMB, onLadderClimb);
+      this.events.off(GameEvents.GAME_OVER, onGameOver);
+      this.events.off(GameEvents.PLAYER_WIN, onPlayerWin);
+      this.events.off(GameEvents.MOVEMENT_FINISHED, onMovementFinished);
     });
 
     const onSceneReady = this.registry.get("onSceneReady");

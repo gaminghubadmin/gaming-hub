@@ -53,7 +53,7 @@ export function MultiplayerMatchControls() {
   };
 
   const rematchChip = useMemo(() => {
-    if (!ended || !room) return null;
+    if (!ended || !room || isSpectator) return null;
     if (!rematchState || !rematchState.active) {
       return (
         <button
@@ -100,7 +100,7 @@ export function MultiplayerMatchControls() {
         </button>
       </div>
     );
-  }, [ended, room, rematchState, userId, requestRematch, acceptRematch, declineRematch]);
+  }, [ended, room, isSpectator, rematchState, userId, requestRematch, acceptRematch, declineRematch]);
 
   if (!room) return null;
 
@@ -239,7 +239,7 @@ export function MultiplayerMatchControls() {
         <div className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 shadow-xl flex flex-col gap-2.5">
           {/* Result Header Badge */}
           {(() => {
-            const isWinner = winner?.winnerIds?.includes(userId ?? "");
+            const isWinner = !isSpectator && winner?.winnerIds?.includes(userId ?? "");
             const isDraw = winner && winner.winnerIds.length === 0;
             const stake = room.stake;
             const playerCount = Math.max(1, room.players.filter((p) => !p.isSpectator).length);
@@ -247,6 +247,10 @@ export function MultiplayerMatchControls() {
             const prizePool = Math.round(totalPot * 0.9);
             const winnerPayout = winner && winner.winnerIds.length > 0 ? Math.round(prizePool / winner.winnerIds.length) : 0;
             const netCoins = isWinner ? winnerPayout - stake : isDraw ? 0 : -stake;
+            const winnerNames = (winner?.winnerIds ?? [])
+              .map((id) => room.players.find((p) => p.id === id)?.displayName)
+              .filter(Boolean)
+              .join(", ");
 
             return (
               <>
@@ -254,25 +258,33 @@ export function MultiplayerMatchControls() {
                   className={`flex flex-col items-center justify-center p-3 rounded-xl text-center border shadow-md ${
                     isWinner
                       ? "bg-emerald-950/80 border-emerald-500/60 shadow-emerald-500/20 text-emerald-300"
-                      : isDraw
+                      : isDraw || isSpectator
                         ? "bg-amber-950/80 border-amber-500/60 shadow-amber-500/20 text-amber-300"
                         : "bg-rose-950/80 border-rose-500/60 shadow-rose-500/20 text-rose-300"
                   }`}
                 >
                   <span className="text-xl font-black tracking-wide">
-                    {isWinner ? "🏆 YOU WIN!" : isDraw ? "🤝 MATCH DRAWN" : "💔 YOU LOST"}
+                    {isDraw
+                      ? "🤝 MATCH DRAWN"
+                      : isSpectator
+                        ? "🏆 MATCH COMPLETE"
+                        : isWinner
+                          ? "🏆 YOU WIN!"
+                          : "💔 YOU LOST"}
                   </span>
                   <span className="text-[10px] font-semibold opacity-80 mt-0.5">
-                    {isWinner
-                      ? "Authoritative Victory!"
-                      : isDraw
-                        ? "Equal score — Entry fee refunded"
-                        : "Better luck next time"}
+                    {isDraw
+                      ? "Equal score — Entry fee refunded"
+                      : isSpectator
+                        ? (winnerNames ? `Winner: ${winnerNames}` : "Match concluded")
+                        : isWinner
+                          ? "Authoritative Victory!"
+                          : "Better luck next time"}
                   </span>
                 </div>
 
                 {/* Coins Summary Card */}
-                {stake > 0 && (
+                {!isSpectator && stake > 0 && (
                   <div className="grid grid-cols-3 gap-1.5 p-2 rounded-xl bg-slate-950/60 border border-slate-800 text-center">
                     <div>
                       <div className="text-[9px] text-slate-500 font-bold uppercase">Entry</div>

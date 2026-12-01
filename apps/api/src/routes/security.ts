@@ -130,7 +130,8 @@ export async function securityRoutes(app: FastifyInstance) {
     const authUrl = getTOTPAuthUrl(email, secret);
 
     // M-05: Store encrypted if key is configured, plaintext fallback for dev.
-    const updateData: Record<string, unknown> = {};
+    // When resetting an active 2FA secret, mark twoFactorEnabled=false until /2fa/verify confirms the new secret.
+    const updateData: Record<string, unknown> = data.reset ? { twoFactorEnabled: false } : {};
     if (isTotpEncryptionConfigured()) {
       updateData.twoFactorSecretEncrypted = encryptTotpSecret(secret);
       updateData.twoFactorSecretKeyVersion = (await import("../lib/crypto")).currentTotpKeyVersion();

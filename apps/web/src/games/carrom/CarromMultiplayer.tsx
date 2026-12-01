@@ -2005,7 +2005,9 @@ const CarromMultiplayer: React.FC<Props> = ({
               <div className="absolute bottom-4 inset-x-0 flex justify-center pointer-events-none">
                 <div className="bg-slate-950/80 backdrop-blur-md text-slate-200 text-[11px] sm:text-xs font-extrabold px-3 sm:px-4 py-1.5 sm:py-2 rounded-full border border-slate-800 shadow-xl flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                  <span>Waiting for {oppName}&apos;s move…</span>
+                  <span>
+                    Waiting for {readOnly ? ((useMultiplayerStore.getState().gameState as { currentSeat?: number } | null)?.currentSeat === 0 ? myName : oppName) : oppName}&apos;s move…
+                  </span>
                 </div>
               </div>
             )}

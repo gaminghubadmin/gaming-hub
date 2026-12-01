@@ -21,7 +21,7 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('../../store/multiplayerStore', () => ({
   useMultiplayerStore: Object.assign((selector: any) => selector(context.state), {
-    getState: () => ({ ...context.state, rematch: context.rematch }),
+    getState: () => ({ ...context.state, rematch: context.rematch, requestRematch: context.rematch }),
   }),
 }));
 vi.mock('../../services/native/capacitorAppService', () => ({ registerBackButtonHandler: () => vi.fn() }));

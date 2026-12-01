@@ -44,10 +44,14 @@ export default class DiceManager {
     this.drawPedestal(this.pedestalColor);
 
     // Listen to TURN_CHANGED so the dice dais pulses with that player's neon color
-    this.scene.events.on(GameEvents.TURN_CHANGED, (playerId: number) => {
+    const onTurnChanged = (playerId: number) => {
       const colors = [0x38bdf8, 0xf43f5e, 0x10b981, 0xfbbf24];
       const c = colors[(playerId - 1) % 4] ?? 0x38bdf8;
       this.setPedestalColor(c);
+    };
+    this.scene.events.on(GameEvents.TURN_CHANGED, onTurnChanged);
+    this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scene.events.off(GameEvents.TURN_CHANGED, onTurnChanged);
     });
 
     // ── 3D Dice Face Graphics & Dedicated Tumbling Container ────

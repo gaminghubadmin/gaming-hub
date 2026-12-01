@@ -53,6 +53,17 @@ export const useAuthStore = create<AuthState>((set) => ({
     authGeneration++;
     verification = null;
     set({ user: null, session: null, pendingMfaSession: null, isPasswordRecovery: false, recoverySession: null, isMfaRequired: false, isLoading: false });
+    void import('./multiplayerStore')
+      .then(({ useMultiplayerStore }) => {
+        const mp = useMultiplayerStore.getState();
+        if (mp.socket || mp.room) mp.disconnect();
+      })
+      .catch(() => undefined);
+    void import('./walletStore')
+      .then(({ useWalletStore }) => {
+        useWalletStore.getState().resetWallet();
+      })
+      .catch(() => undefined);
   },
   verifySession: async (session) => {
     if (!session) { useAuthStore.getState().clearAuth(); return 'signed_out'; }

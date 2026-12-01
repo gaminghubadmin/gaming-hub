@@ -213,6 +213,12 @@ export class PlayerManager {
       status: "reconnecting",
     });
     
+    // Spectators disconnecting should never abort a countdown or leak spectator slots.
+    if (player.isSpectator) {
+      await this.framework.roomManager.leaveRoom(roomId, playerId, socket);
+      return;
+    }
+
     // Start disconnect handling for active matches (grace period + forfeit),
     // or remove the player immediately from waiting rooms.
     if (room.status === "starting" && room.match && this.framework.config.countdownDurationMs) {

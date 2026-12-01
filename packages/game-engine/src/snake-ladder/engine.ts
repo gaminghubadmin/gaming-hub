@@ -101,7 +101,7 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
       }
       return null;
     }
-    return null;
+    return "Unknown action for Snake & Ladder";
   }
 
   protected applyGameAction(
@@ -235,6 +235,9 @@ export class SnakeLadderEngine extends MultiplayerGameEngine<SnakeLadderState, R
       turnStartTile: keepsTurn ? (state.turnStartTile ?? startPos) : null,
       extraTurn: keepsTurn,
       finished: isWinner,
+      gameOver: isWinner,
+      endReason: isWinner ? "BOARD_COMPLETE" : state.endReason,
+      turnStartedAtMs: isWinner ? null : state.turnStartedAtMs,
       logs: [log, ...state.logs].slice(0, MAX_LOGS),
     };
 

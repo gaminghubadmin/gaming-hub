@@ -83,6 +83,7 @@ export class TournamentSettlementService {
   static async validateAndSnapshotPrizeConfig(
     tournamentId: string,
     tx?: Prisma.TransactionClient,
+    options?: { persist?: boolean },
   ): Promise<TournamentPrizeConfigSnapshot> {
     const client = tx ?? prisma;
     const tournament = await client.tournament.findUnique({
@@ -189,19 +190,22 @@ export class TournamentSettlementService {
       snapshottedAt: new Date().toISOString(),
     };
 
-    await client.tournament.update({
-      where: { id: tournamentId },
-      data: {
-        ...(scaledDown ? { prizePool: effectivePrizePool, grossPool } : {}),
-        configSnapshot: snapshot as unknown as Prisma.InputJsonValue,
-      },
-    });
+    const shouldPersist = options?.persist !== false;
+    if (shouldPersist) {
+      await client.tournament.update({
+        where: { id: tournamentId },
+        data: {
+          ...(scaledDown ? { prizePool: effectivePrizePool, grossPool } : {}),
+          configSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
 
     return snapshot;
   }
 
   /**
-   * 2. Retrieve authoritative prize snapshot (or create on-the-fly for legacy/un-snapshotted tournaments).
+   * 2. Retrieve authoritative prize snapshot (or compute read-only preview before tournament start).
    */
   static async getAuthoritativePrizeSnapshot(
     tournamentId: string,
@@ -211,6 +215,7 @@ export class TournamentSettlementService {
     const tournament = await client.tournament.findUnique({
       where: { id: tournamentId },
       select: {
+        status: true,
         entryFee: true,
         prizePool: true,
         grossPool: true,
@@ -230,8 +235,9 @@ export class TournamentSettlementService {
       }
     }
 
-    // Fallback: generate and persist snapshot
-    return this.validateAndSnapshotPrizeConfig(tournamentId, tx);
+    // Never mutate prizePool/grossPool in DB during pre-start read-only queries
+    const persist = !["UPCOMING", "REGISTRATION_OPEN"].includes(tournament.status);
+    return this.validateAndSnapshotPrizeConfig(tournamentId, tx, { persist });
   }
 
   /**
@@ -519,8 +525,8 @@ export class TournamentSettlementService {
         const errorMessage = err?.message || String(err);
         console.error(`[PRIZE_SETTLEMENT_FAILED] Tournament ${tournamentId} Player ${player.userId} Rank ${prize.rank}:`, errorMessage);
 
-        await prisma.tournamentPrize.update({
-          where: { id: prizeRecord.id },
+        await prisma.tournamentPrize.updateMany({
+          where: { id: prizeRecord.id, status: { not: "COMPLETED" } },
           data: {
             status: "FAILED",
             failureReason: errorMessage,

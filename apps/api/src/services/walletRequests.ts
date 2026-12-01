@@ -380,6 +380,28 @@ export async function createWithdrawalRequest(
           400,
         );
       }
+
+      if (typeof withdrawalLimits.monthlyLimit === "number" && withdrawalLimits.monthlyLimit > 0) {
+        const monthStart = new Date(
+          Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+        );
+        const { _sum: monthSum } = await tx.walletRequest.aggregate({
+          where: {
+            userId,
+            kind: "WITHDRAWAL",
+            status: { in: ["PENDING", "APPROVED"] },
+            createdAt: { gte: monthStart },
+          },
+          _sum: { amount: true },
+        });
+        if ((monthSum.amount ?? 0) + amount > withdrawalLimits.monthlyLimit) {
+          throw new AppError(
+            "WITHDRAWAL_LIMIT_EXCEEDED",
+            `Monthly withdrawal limit of ${(withdrawalLimits.monthlyLimit / 100).toFixed(2)} reached`,
+            400,
+          );
+        }
+      }
     }
 
     const pending = await tx.walletRequest.count({

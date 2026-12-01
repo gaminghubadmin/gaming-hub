@@ -11,16 +11,23 @@ const couponCodeSchema = z.object({
 });
 
 export async function couponsRoutes(app: FastifyInstance) {
-  app.post("/api/coupons/verify", { preHandler: authenticate }, async (request) => {
+  app.post(
+    "/api/coupons/verify",
+    { preHandler: authenticate, config: { rateLimit: { max: 15, timeWindow: "1 minute" } } },
+    async (request) => {
     const user = requireUser(request);
     if (!(await isFeatureEnabled("content.coupons"))) {
       throw new AppError("FEATURE_DISABLED", "Coupons are disabled", 403);
     }
     const { code } = parseSchema(couponCodeSchema, request.body);
     return verifyCoupon(code, user.id);
-  });
+    },
+  );
 
-  app.post("/api/coupons/redeem", { preHandler: authenticate }, async (request) => {
+  app.post(
+    "/api/coupons/redeem",
+    { preHandler: authenticate, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (request) => {
     const user = requireUser(request);
     if (!(await isFeatureEnabled("content.coupons"))) {
       throw new AppError("FEATURE_DISABLED", "Coupons are disabled", 403);

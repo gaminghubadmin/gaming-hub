@@ -542,12 +542,7 @@ export default class LudoMultiplayerDriver {
     this.lastState = null;
     this.winShown = false;
     this.pendingWin = false;
-    const store = useMultiplayerStore.getState();
-    if (typeof store.requestRematch === "function") {
-      void store.requestRematch();
-    } else if (typeof store.rematch === "function") {
-      void store.rematch();
-    }
+    void useMultiplayerStore.getState().requestRematch();
   }
 
   private close(): void {

@@ -5,12 +5,13 @@ import { useMultiplayerStore } from '../store/multiplayerStore';
 export function useGameLoadAck(gameId: string, mode: string, boardRendered: boolean): void {
   const roomId = useMultiplayerStore(s => s.room?.id);
   const matchId = useMultiplayerStore(s => s.matchId);
+  const isSpectator = useMultiplayerStore(s => s.isSpectator);
   const loading = useMultiplayerStore(s => s.room?.gameId === gameId && !!s.room.awaitingGameLoad);
   const hasState = useMultiplayerStore(s => !!s.gameState);
   const socket = useMultiplayerStore(s => s.socket);
   const connected = useMultiplayerStore(s => s.status === 'connected');
   useEffect(() => {
-    if (!boardRendered || mode !== 'multiplayer' || !loading || !hasState || !connected || !socket || !roomId || !matchId) return;
+    if (isSpectator || !boardRendered || mode !== 'multiplayer' || !loading || !hasState || !connected || !socket || !roomId || !matchId) return;
     let active = true, pending = false;
     const acknowledge = async () => {
       if (!active || pending) return;

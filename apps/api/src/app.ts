@@ -162,6 +162,7 @@ export function buildApp() {
       url.startsWith("/health/") ||
       url === "/api/health" ||
       url.startsWith("/api/health/") ||
+      url === "/api/feature-flags" ||
       url === "/api/features/flags" ||
       url.startsWith("/api/auth/") ||
       url.startsWith("/api/admin/") ||

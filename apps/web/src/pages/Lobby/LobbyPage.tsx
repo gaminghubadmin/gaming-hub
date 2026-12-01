@@ -681,7 +681,7 @@ export const LobbyPage: React.FC = () => {
               <button
                 id="create-private-room"
                 onClick={() => void handleCreatePrivate()}
-                disabled={!canFundRoom || isCreatingRoom}
+                disabled={!canFundRoom || (balance != null && balance < stake) || isCreatingRoom}
                 className="flex flex-col items-center gap-2 p-5 rounded-3xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 transition-all cursor-pointer disabled:cursor-not-allowed"
               >
                 {isCreatingRoom ? <Loader2 className="w-7 h-7 animate-spin text-indigo-400" /> : <Users className="w-7 h-7 text-indigo-400" />}

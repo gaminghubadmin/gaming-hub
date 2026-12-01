@@ -186,7 +186,7 @@ export class SnakeLadderValidator implements GameValidator {
 
     if (action.type === "roll_dice" || action.type === "roll") {
       const val = action.value as number;
-      if (val !== undefined && (val < 1 || val > 6)) {
+      if (val !== undefined && (typeof val !== "number" || !Number.isFinite(val) || val < 1 || val > 6)) {
         return {
           valid: false,
           reason: "Invalid dice roll (must be 1-6)",
@@ -194,10 +194,10 @@ export class SnakeLadderValidator implements GameValidator {
         };
       }
 
-      if (snakeLadderState.diceRolled) {
+      if (snakeLadderState.diceRolled || snakeLadderState.phase === "finished") {
         return {
           valid: false,
-          reason: "Dice already rolled",
+          reason: snakeLadderState.phase === "finished" ? "Match already finished" : "Dice already rolled",
           penalty: "duplicate_action",
         };
       }
@@ -208,6 +208,16 @@ export class SnakeLadderValidator implements GameValidator {
           reason: "Not your turn",
           penalty: "wrong_turn",
         };
+      }
+      if (typeof snakeLadderState.currentSeat === "number" && Array.isArray(snakeLadderState.players)) {
+        const acting = snakeLadderState.players.find((p: any) => p?.userId === playerId || p?.id === playerId);
+        if (acting && acting.seat !== snakeLadderState.currentSeat) {
+          return {
+            valid: false,
+            reason: "Not your turn",
+            penalty: "wrong_turn",
+          };
+        }
       }
     }
 
@@ -666,19 +676,31 @@ export class CarromValidator implements GameValidator {
 
     if (action.type === "strike") {
       const power = action.power as number;
-      if (power !== undefined && (power < 0 || power > 100 || isNaN(power))) {
+      const maxPower = Array.isArray(carromState?.coins) ? 1 : 100;
+      if (power !== undefined && (typeof power !== "number" || !Number.isFinite(power) || power < 0 || power > maxPower)) {
         return {
           valid: false,
-          reason: "Invalid strike power (must be 0-100)",
+          reason: `Invalid strike power (must be 0-${maxPower})`,
           penalty: "physics_manipulation",
         };
       }
 
       const angle = action.angle as number;
-      if (angle !== undefined && (angle < 0 || angle > 360 || isNaN(angle))) {
+      if (angle !== undefined && (typeof angle !== "number" || !Number.isFinite(angle) || angle < -Math.PI * 2 || angle > 360)) {
         return {
           valid: false,
           reason: "Invalid strike angle",
+          penalty: "physics_manipulation",
+        };
+      }
+    }
+
+    if (action.type === "place-striker") {
+      const x = action.x as number;
+      if (typeof x !== "number" || !Number.isFinite(x) || x < 0 || x > 600) {
+        return {
+          valid: false,
+          reason: "Invalid striker position",
           penalty: "physics_manipulation",
         };
       }

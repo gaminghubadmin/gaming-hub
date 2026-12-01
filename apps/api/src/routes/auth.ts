@@ -89,15 +89,22 @@ export async function authRoutes(app: FastifyInstance) {
         getCategorySettings("auth"),
       ]);
 
-      // Check if platform is under maintenance mode
+      // Check if platform is under maintenance mode (allow admins to sign in so they can turn it off)
       if (general.maintenanceEnabled) {
-        auditFromRequest(request, {
-          actorType: "system",
-          action: "auth.session.rejected",
-          category: "auth",
-          meta: { reason: "maintenance", email: verified.email },
+        const existingUser = await prisma.user.findUnique({
+          where: { id: verified.sub },
+          select: { role: true },
         });
-        throw new AppError("FEATURE_DISABLED", "The platform is currently under maintenance. Please try again later.", 403);
+        const isAdmin = existingUser?.role === "ADMIN";
+        if (!isAdmin) {
+          auditFromRequest(request, {
+            actorType: "system",
+            action: "auth.session.rejected",
+            category: "auth",
+            meta: { reason: "maintenance", email: verified.email },
+          });
+          throw new AppError("FEATURE_DISABLED", "The platform is currently under maintenance. Please try again later.", 403);
+        }
       }
 
       // Signup gate: existing users can always sign in, but if registrations are
@@ -201,7 +208,7 @@ export async function authRoutes(app: FastifyInstance) {
       const user = requireUser(request);
       const limit = await RateLimitService.checkSharedRateLimit(user.id, "TWO_FA");
       if (!limit.allowed) throw new AppError("RATE_LIMITED", "Too many TOTP attempts; retry after the cooldown.", 429);
-      const { token: totpToken } = (request.body as { token?: unknown });
+      const { token: totpToken } = ((request.body ?? {}) as { token?: unknown });
       if (typeof totpToken !== "string" || !totpToken.trim()) {
         throw new AppError("VALIDATION_ERROR", "TOTP token is required", 400);
       }

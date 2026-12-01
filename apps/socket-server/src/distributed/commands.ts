@@ -87,10 +87,19 @@ export function createCommandDispatcher(framework: MultiplayerFramework, coordin
       case 'room:kick':
         await framework.roomManager.kickPlayer(roomId!, String(payload.targetUserId), playerId); return { roomId };
       case 'chat:message': case 'chat:emoji': case 'chat:typing': {
-        const player = room!.players.get(playerId) ?? room!.spectators.get(playerId)!;
-        const message = { id: randomUUID(), roomId, userId: playerId, senderName: player.displayName,
-          body: String(payload.text ?? '').slice(0, 500), emoji: payload.emoji, typing: event === 'chat:typing',
+        const player = room!.players.get(playerId) ?? room!.spectators.get(playerId);
+        if (!player) throw new Error('NOT_IN_ROOM');
+        const trimmedBody = String(payload.text ?? '').trim().slice(0, 500);
+        const emojiStr = typeof payload.emoji === 'string' ? payload.emoji.trim().slice(0, 16) : undefined;
+        if (event === 'chat:message' && !trimmedBody) throw new Error('EMPTY_MESSAGE');
+        if (event === 'chat:emoji' && !emojiStr) throw new Error('INVALID_EMOJI');
+        const message = { id: randomUUID(), roomId: room!.id, userId: playerId, senderName: player.displayName,
+          body: trimmedBody, emoji: emojiStr, typing: event === 'chat:typing',
           isSystem: false, createdAt: new Date().toISOString() };
+        if (event === 'chat:message') {
+          room!.chatHistory.push({ id: message.id, roomId: room!.id, userId: playerId, senderName: player.displayName, body: trimmedBody, isSystem: false, createdAt: message.createdAt });
+          if (room!.chatHistory.length > 50) room!.chatHistory.shift();
+        }
         framework.syncManager.broadcastToRoom(room!, event, message); return { sent: true };
       }
       case 'carrom:striker-position': case 'snooker:aim-position': {

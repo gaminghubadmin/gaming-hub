@@ -1037,6 +1037,7 @@ export class MatchManager {
 
           if (result.finished) {
             await this.finishMatch(room, result);
+            return;
           } else {
             this.scheduleClockCheck(room);
           }
@@ -1050,6 +1051,7 @@ export class MatchManager {
         const result = engine.handleTimeout("match");
 
         if (result.ok) {
+          await this.framework.syncManager.broadcastGameState(room, result.events);
           await this.finishMatch(room, result);
         }
       }

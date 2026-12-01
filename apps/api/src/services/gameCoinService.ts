@@ -266,6 +266,7 @@ export class GameCoinService {
    */
   static async reserveMatchEntry(matchId: string) {
     return prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'game-match:' + matchId}))`;
       await tx.$queryRaw`SELECT "id" FROM "Match" WHERE "id" = ${matchId} FOR UPDATE`;
       const match = await tx.match.findUnique({
         where: { id: matchId },
@@ -281,7 +282,13 @@ export class GameCoinService {
       }
 
       if (match.stake > 0) {
+        const existingDebits = await tx.transaction.findMany({
+          where: { referenceId: matchId, referenceType: "MATCH_WAGER", type: "DEBIT" },
+          select: { userId: true },
+        });
+        const alreadyDebited = new Set(existingDebits.map((d) => d.userId));
         for (const player of [...match.players].sort((a, b) => a.userId.localeCompare(b.userId))) {
+          if (alreadyDebited.has(player.userId)) continue;
           await WalletTransactionService.createGameEntry(tx, {
             userId: player.userId,
             matchId: match.id,
@@ -388,14 +395,20 @@ export class GameCoinService {
         }
 
         if ((currentMatch.status === "ACTIVE" || currentMatch.status === "CREATED") && currentMatch.stake > 0) {
-          // Check if wagers were actually debited for this match
-          const wagers = await tx.transaction.findMany({
-            where: { referenceId: matchId, referenceType: "MATCH_WAGER" },
-          });
+          // Check if wagers were actually debited for this match and not already refunded
+          const [wagers, existingRefunds] = await Promise.all([
+            tx.transaction.findMany({
+              where: { referenceId: matchId, referenceType: "MATCH_WAGER", type: "DEBIT" },
+            }),
+            tx.transaction.findMany({
+              where: { referenceId: matchId, referenceType: "WAGER_REFUND", type: "CREDIT" },
+            }),
+          ]);
           const debitedUserIds = new Set(wagers.map((w) => w.userId));
+          const refundedUserIds = new Set(existingRefunds.map((r) => r.userId));
 
           for (const player of currentMatch.players) {
-            if (debitedUserIds.has(player.userId)) {
+            if (debitedUserIds.has(player.userId) && !refundedUserIds.has(player.userId)) {
               await WalletTransactionService.createGameRefund(tx, {
                 userId: player.userId,
                 matchId: currentMatch.id,

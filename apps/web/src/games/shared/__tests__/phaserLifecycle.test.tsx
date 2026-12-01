@@ -5,6 +5,13 @@ vi.mock('react', async original => {
   const hooks = {
     useRef(initial: any) { const i = fixture.cursor++; return fixture.slots[i] ??= { current: initial }; },
     useState(initial: any) { const i = fixture.cursor++; if (!(i in fixture.slots)) fixture.slots[i] = typeof initial === 'function' ? initial() : initial; return [fixture.slots[i], (value: any) => { fixture.slots[i] = value; }]; },
+    useMemo(fn: any, deps: any[]) {
+      const i = fixture.cursor++, old = fixture.slots[i];
+      if (!old || deps.some((dep, j) => !Object.is(dep, old.deps[j]))) {
+        fixture.slots[i] = { deps, value: fn() };
+      }
+      return fixture.slots[i].value;
+    },
     useEffect(fn: any, deps: any[]) {
       const i = fixture.cursor++, old = fixture.slots[i];
       if (!old || deps.some((dep, j) => !Object.is(dep, old.deps[j]))) fixture.pending.push(() => {
@@ -15,7 +22,7 @@ vi.mock('react', async original => {
   return { ...actual, ...hooks, default: { ...actual, ...hooks } };
 });
 vi.mock('phaser', () => ({ default: { AUTO: 0, Scale: { FIT: 0, CENTER_BOTH: 0 }, Game: class {
-  registry = { set: vi.fn() }; scale = { refresh: vi.fn() }; destroy = vi.fn();
+  registry = { set: vi.fn() }; scale = { refresh: vi.fn() }; scene = { getScene: vi.fn() }; destroy = vi.fn();
   constructor() { fixture.games.push(this); }
 } } }));
 vi.mock('../../chess/phaser/scenes/ChessScene', () => ({ ChessScene: class {} }));
@@ -47,9 +54,13 @@ describe.each([['Chess', ChessPhaserGame], ['Ludo', LudoPhaserGame]])('%s board 
     expect(fixture.games).toHaveLength(1); expect(game.destroy).not.toHaveBeenCalled();
     expect(game.authoritativeState).toEqual({ turn: 8 });
   });
-  it('still rebuilds for changed player configuration and releases the previous scene', () => {
-    render(component, props); render(component, { ...props, seat: 1 });
-    expect(fixture.games).toHaveLength(2); expect(fixture.games[0].destroy).toHaveBeenCalledExactlyOnceWith(true);
-    expect(fixture.games[1].registry.set).toHaveBeenCalledWith('seat', 1);
+  it('syncs seat updates in-place and rebuilds for mode/online configuration changes', () => {
+    render(component, props);
+    render(component, { ...props, seat: 1 });
+    expect(fixture.games).toHaveLength(1);
+    expect(fixture.games[0].registry.set).toHaveBeenCalledWith('seat', 1);
+    render(component, { ...props, mode: 'ai', online: false });
+    expect(fixture.games).toHaveLength(2);
+    expect(fixture.games[0].destroy).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
