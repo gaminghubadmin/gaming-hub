@@ -48,25 +48,32 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
   }
 
   protected initBaseState(): Omit<InternalState, keyof BaseState> {
-    const players: SnakeWormPlayerEntity[] = this.players.map((p, idx) => ({
-      playerId: p.userId,
-      seat: p.seat,
-      type: idx === 0 ? "SNAKE" : "WORM",
-      name: idx === 0 ? "Snake (P1)" : `Player ${idx + 1}`,
-      body: Array.from({ length: 15 }, (_, i) => ({ x: (idx < 2 ? 300 : 1900) - i * 11, y: idx === 0 ? 600 : idx === 1 ? 1400 : 250 + (idx - 2) * 300 })),
-      direction: "right",
-      targetDirection: "right",
-      speed: 5.0,
-      score: 0,
-      foodCollected: 0,
-      kills: 0,
-      boostEnergy: 100,
-      isBoosting: false,
-      status: "active",
-      pendingGrowth: 0,
-      connected: true,
-      respawnAtMs: null,
-    }));
+    const players: SnakeWormPlayerEntity[] = this.players.map((p, idx) => {
+      const spawnsLeftSide = idx < 2;
+      const startX = spawnsLeftSide ? 300 : 1700;
+      const startY = idx === 0 ? 600 : idx === 1 ? 1400 : 250 + (idx - 2) * 300;
+      const startDir: SnakeWormDirection = spawnsLeftSide ? "right" : "left";
+      const segStep = spawnsLeftSide ? -11 : 11;
+      return {
+        playerId: p.userId,
+        seat: p.seat,
+        type: idx === 0 ? "SNAKE" : "WORM",
+        name: idx === 0 ? "Snake (P1)" : `Player ${idx + 1}`,
+        body: Array.from({ length: 15 }, (_, i) => ({ x: startX + i * segStep, y: startY })),
+        direction: startDir,
+        targetDirection: startDir,
+        speed: 5.0,
+        score: 0,
+        foodCollected: 0,
+        kills: 0,
+        boostEnergy: 100,
+        isBoosting: false,
+        status: "active",
+        pendingGrowth: 0,
+        connected: true,
+        respawnAtMs: null,
+      };
+    });
 
     {
       const botCount = this.players.length === 1 ? 4 : 6;
@@ -205,7 +212,7 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
       case "ready":
         return null;
       default:
-        return null;
+        return "Unknown action";
     }
   }
 
@@ -470,7 +477,7 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
           const types: FoodType[] = ["normal", "normal", "golden", "boost"];
           const newType = types[this.randomInt(0, types.length - 1)];
           next.food.push({
-            id: `food-${Date.now()}-${this.randomInt(10, 99)}`,
+            id: `food-${this.now()}-${this.randomInt(10, 99)}`,
             x: newPos.x,
             y: newPos.y,
             type: newType,
@@ -535,6 +542,8 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
     next.gameStatus = "finished";
     next.endReason = "TIME_EXPIRED";
     next.matchRemainingMs = 0;
+    next.matchStartedAtMs = null;
+    next.players.forEach(p => { p.isBoosting = false; });
     next.winnerSeats = winnerSeats;
     next.stateVersion++;
 

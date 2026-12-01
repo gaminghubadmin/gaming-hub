@@ -424,12 +424,72 @@ export class SnakeVsWormsValidator implements GameValidator {
 
     if (action.type === "direction" || action.type === "turn") {
       const angle = action.angle as number;
-      if (angle !== undefined && (angle < -Math.PI * 4 || angle > Math.PI * 4 || isNaN(angle))) {
+      if (angle !== undefined && (typeof angle !== "number" || !Number.isFinite(angle) || angle < -Math.PI * 4 || angle > Math.PI * 4)) {
         return {
           valid: false,
           reason: "Invalid direction angle",
           penalty: "physics_manipulation",
         };
+      }
+
+      const direction = action.direction as string | undefined;
+      if (direction !== undefined) {
+        if (!["up", "down", "left", "right"].includes(direction)) {
+          return {
+            valid: false,
+            reason: "Invalid direction",
+            penalty: "physics_manipulation",
+          };
+        }
+        if (Array.isArray(snakeState?.players)) {
+          const player = snakeState.players.find(
+            (p: any) => p?.playerId === playerId || p?.userId === playerId,
+          );
+          if (player) {
+            if (player.status === "eliminated") {
+              return {
+                valid: false,
+                reason: "Player is eliminated",
+                penalty: "invalid_action",
+              };
+            }
+            const opposite: Record<string, string> = {
+              up: "down",
+              down: "up",
+              left: "right",
+              right: "left",
+            };
+            if (opposite[player.direction] === direction) {
+              return {
+                valid: false,
+                reason: "180 degree reversal not allowed",
+                penalty: "invalid_action",
+              };
+            }
+          }
+        }
+      }
+    }
+
+    if (action.type === "boost-start" && Array.isArray(snakeState?.players)) {
+      const player = snakeState.players.find(
+        (p: any) => p?.playerId === playerId || p?.userId === playerId,
+      );
+      if (player) {
+        if (player.status === "eliminated") {
+          return {
+            valid: false,
+            reason: "Player is eliminated",
+            penalty: "invalid_action",
+          };
+        }
+        if (typeof player.boostEnergy === "number" && player.boostEnergy <= 0) {
+          return {
+            valid: false,
+            reason: "Boost energy is empty",
+            penalty: "speed_hack",
+          };
+        }
       }
     }
 

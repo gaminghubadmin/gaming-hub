@@ -9,8 +9,9 @@ import { SnakeVsWormsMultiplayerDriver } from './SnakeVsWormsMultiplayerDriver';
 import type { SnakeVsWormsState, SnakeWormDirection } from '@gaming-hub/game-engine';
 import { SNAKE_WORMS_VISUAL_CONFIG } from './constants/snakeVsWormsVisualConfig';
 import { SnakeVsWorms3DRenderer, type Point2D } from './utils/snakeVsWorms3DRenderer';
+import { snakeVsWormsAudio } from './utils/snakeVsWormsAudio';
 import { SnakeVsWormsOverlays } from './components/SnakeVsWormsOverlays';
-import { Trophy, Flame, Swords, Zap, MessageSquare, Users, X } from 'lucide-react';
+import { Trophy, Flame, Swords, Zap, MessageSquare, Users, X, Volume2, VolumeX } from 'lucide-react';
 
 interface SnakeVsWormsProps {
   mode: 'ai' | 'multiplayer';
@@ -84,10 +85,28 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const room = useMultiplayerStore((s) => s.room);
   const matchId = useMultiplayerStore(s => s.matchId);
+  const rematchState = useMultiplayerStore((s) => s.rematchState);
   const roomId = room?.id;
   const [renderedMatchId, setRenderedMatchId] = useState<string | null>(null);
   const renderedMatchRef = useRef<string | null>(null);
   const [showMobilePanel, setShowMobilePanel] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      snakeVsWormsAudio.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const myUserId = room?.players?.find((p) => p.seat === mySeat)?.id ?? null;
+  const rematchPending = Boolean(rematchState?.active && myUserId && rematchState.requestedBy.includes(myUserId));
+  const rematchFromOpponent = Boolean(
+    rematchState?.active &&
+    rematchState.requestedBy.length > 0 &&
+    (!myUserId || !rematchState.requestedBy.includes(myUserId)),
+  );
 
   const inputRef = useRef({
     mouseX: CANVAS_WIDTH / 2 + 100,
@@ -198,15 +217,27 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
   // Multiplayer Driver Lifecycle
   useEffect(() => {
     setGameOver(false);
+    setIsWin(false);
     setMpWinner(null);
     setIsDraw(false);
+    setScore(0);
+    setLength(15);
+    setKills(0);
+    setBoostEnergy(100);
+    setTimeLeft(180);
+    boostEnergyRef.current = 100;
+    hudCacheRef.current = { score: 0, length: 15, kills: 0, boost: 100, timeLeft: 180 };
+    if (boostBarRef.current) boostBarRef.current.style.width = '100%';
+    if (boostTextRef.current) boostTextRef.current.textContent = '100%';
     multiplayerStateRef.current = null;
     mpRenderStateRef.current.clear();
     remoteTimelineRef.current = new SnakeWormTimeline();
     inputRef.current.hasPointer = false; inputRef.current.isBoosting = false;
 
     if (mode === 'multiplayer' && roomId && matchId) {
-      const names = useMultiplayerStore.getState().room!.players.map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
+      const names = [...useMultiplayerStore.getState().room!.players]
+        .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
+        .map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
       const driver = new SnakeVsWormsMultiplayerDriver(mySeat, names);
       driverRef.current = driver;
 
@@ -220,6 +251,12 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         const nextKills = me?.kills ?? 0;
         const nextBoost = Math.round(me?.boostEnergy ?? 0);
         const hud = hudCacheRef.current;
+        if (nextScore > hud.score && !first) {
+          snakeVsWormsAudio.playEat(nextScore - hud.score >= 50 ? 'golden' : 'normal');
+        }
+        if (nextKills > hud.kills && !first) {
+          snakeVsWormsAudio.playKill();
+        }
         if (nextScore !== hud.score) { hud.score = nextScore; setScore(nextScore); }
         if (nextLength !== hud.length) { hud.length = nextLength; setLength(nextLength); }
         if (nextKills !== hud.kills) { hud.kills = nextKills; setKills(nextKills); }
@@ -235,7 +272,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         const nextTime = Math.ceil(remaining / 1000);
         if (nextTime !== hud.timeLeft) { hud.timeLeft = nextTime; setTimeLeft(nextTime); }
         if (first) {
-          const head = (me ?? state.players[0])?.body[0];
+          const head = (me ?? state.players.find(p => p.status === 'active') ?? state.players[0])?.body[0];
           if (head) gameStateRef.current.camera = { x: head.x - CANVAS_WIDTH / 2, y: head.y - CANVAS_HEIGHT / 2 };
         }
         if (state.finished) {
@@ -250,7 +287,11 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       driver.setOnMatchComplete((winSeat: number | null) => {
         setMpWinner(winSeat);
         setIsWin(mySeat != null && winSeat === mySeat);
+        setIsDraw(winSeat === null);
         setGameOver(true);
+        snakeVsWormsAudio.playMatchEnd(
+          winSeat === null ? 'draw' : mySeat != null && winSeat === mySeat ? 'win' : 'lose',
+        );
       });
 
       driver.start();
@@ -303,10 +344,12 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         // Single player keyboard steering
         const player = gameStateRef.current.snakes.find((s) => s.isPlayer);
         if (player) {
-          if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') player.targetAngle = -Math.PI / 2;
-          if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') player.targetAngle = Math.PI / 2;
-          if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') player.targetAngle = Math.PI;
-          if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') player.targetAngle = 0;
+          let steered = false;
+          if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { player.targetAngle = -Math.PI / 2; steered = true; }
+          if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { player.targetAngle = Math.PI / 2; steered = true; }
+          if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { player.targetAngle = Math.PI; steered = true; }
+          if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { player.targetAngle = 0; steered = true; }
+          if (steered) inputRef.current.hasPointer = false;
         }
       }
     };
@@ -376,7 +419,7 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
     const rect = canvas.getBoundingClientRect();
     const isPortrait = rect.width > 0 && rect.height > 0 && rect.width < rect.height;
     // Mobile portrait view: zoom out (0.50) so field is spacious and snakes are normal sized
-    const currentZoom = isPortrait ? 0.50 : 0.90;
+    const currentZoom = isPortrait ? 0.50 : GAME_ZOOM;
 
     // ──────────────────────────────────────────────────────────────────────────
     // 1. MULTIPLAYER RENDERING MODE
@@ -384,11 +427,16 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
     if (mode === 'multiplayer') {
       const mpState = multiplayerStateRef.current;
       if (!mpState || !mpState.players.length) return;
-      const me = mpState.players.find((p) => p.seat === mySeat) || mpState.players[0]!;
+      const myPlayer = mySeat != null ? mpState.players.find((p) => p.seat === mySeat) : undefined;
+      const me =
+        myPlayer ||
+        mpState.players.find((p) => !p.playerId.startsWith('ai-') && p.status === 'active') ||
+        mpState.players.find((p) => p.status === 'active') ||
+        mpState.players[0]!;
       const meHeadTarget = me.body[0] || { x: 1000, y: 1000 };
 
       // ── Process Mouse / Touch Steering in Multiplayer ──
-      if (driverRef.current && me && me.status === 'active' && me.body[0] && inputRef.current.hasPointer) {
+      if (driverRef.current && myPlayer && myPlayer.status === 'active' && myPlayer.body[0] && inputRef.current.hasPointer) {
         const screenHeadX = CANVAS_WIDTH / 2 + (me.body[0].x - (gameStateRef.current.camera.x + CANVAS_WIDTH / 2)) * currentZoom;
         const screenHeadY = CANVAS_HEIGHT / 2 + (me.body[0].y - (gameStateRef.current.camera.y + CANVAS_HEIGHT / 2)) * currentZoom;
         const dx = inputRef.current.mouseX - screenHeadX;
@@ -515,7 +563,10 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         dead: p.status === 'eliminated',
       }));
       SnakeVsWorms3DRenderer.drawRadar(ctx, CANVAS_WIDTH, CANVAS_HEIGHT, radarPlayers, mpState.gridWidth, mpState.gridHeight, isPortrait);
-      if (matchId && renderedMatchRef.current !== matchId && mpState.players.some(p => p.seat === mySeat && p.body.length > 0)) {
+      const hasReadyBody = mySeat != null
+        ? mpState.players.some(p => p.seat === mySeat && p.body.length > 0)
+        : mpState.players.some(p => p.body.length > 0);
+      if (matchId && renderedMatchRef.current !== matchId && hasReadyBody) {
         renderedMatchRef.current = matchId;
         setRenderedMatchId(matchId);
       }
@@ -564,15 +615,21 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       }
     }
 
-    // 2. Dead AI Respawn Handler
+    // 2. Dead AI Respawn Handler (safe distance from player)
     const skinKeys = ['ruby', 'amethyst', 'p2', 'gold', 'cyan'];
     state.snakes.forEach((snake, idx) => {
       if (snake.dead && !snake.isPlayer) {
         if (!snake.respawnTime) snake.respawnTime = Date.now() + 2500;
         if (Date.now() >= snake.respawnTime) {
-          // Respawn AI bot
-          const rx = 180 + Math.random() * (MAP_WIDTH - 360);
-          const ry = 180 + Math.random() * (MAP_HEIGHT - 360);
+          let rx = 180 + Math.random() * (MAP_WIDTH - 360);
+          let ry = 180 + Math.random() * (MAP_HEIGHT - 360);
+          if (player && !player.dead) {
+            for (let attempt = 0; attempt < 25; attempt++) {
+              if (Math.hypot(rx - player.head.x, ry - player.head.y) >= 320) break;
+              rx = 180 + Math.random() * (MAP_WIDTH - 360);
+              ry = 180 + Math.random() * (MAP_HEIGHT - 360);
+            }
+          }
           const segCount = 12 + Math.floor(Math.random() * 16);
           const angle = Math.random() * Math.PI * 2;
 
@@ -592,19 +649,42 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       }
     });
 
+    const dropLootOrbs = (deadSnake: Snake, jitter: number) => {
+      const MAX_ORBS = 480;
+      for (let sIdx = 0; sIdx < deadSnake.segments.length && state.orbs.length < MAX_ORBS; sIdx += 2) {
+        const seg = deadSnake.segments[sIdx]!;
+        state.orbs.push({
+          id: state.orbIdCounter++,
+          x: seg.x + (Math.random() - 0.5) * jitter,
+          y: seg.y + (Math.random() - 0.5) * jitter,
+          type: 'golden',
+          value: 3,
+          isLoot: true,
+        });
+      }
+    };
+
     // 3. Move All Snakes & Segment IK Following
     state.snakes.forEach((snake) => {
       if (snake.dead) return;
 
       if (!snake.isPlayer) {
-        // AI wandering & turning
-        if (Math.random() < 0.035) {
+        // AI wall avoidance + wandering
+        const margin = 160;
+        if (
+          snake.head.x < margin ||
+          snake.head.x > MAP_WIDTH - margin ||
+          snake.head.y < margin ||
+          snake.head.y > MAP_HEIGHT - margin
+        ) {
+          snake.targetAngle = Math.atan2(MAP_HEIGHT / 2 - snake.head.y, MAP_WIDTH / 2 - snake.head.x);
+        } else if (Math.random() < 0.035) {
           snake.targetAngle += (Math.random() - 0.5) * 1.4;
         }
         let diff = snake.targetAngle - snake.angle;
         while (diff < -Math.PI) diff += Math.PI * 2;
         while (diff > Math.PI) diff -= Math.PI * 2;
-        snake.angle += diff * Math.min(1, 4.5 * dt);
+        snake.angle += diff * Math.min(1, 5.5 * dt);
       }
 
       // Move Head
@@ -614,20 +694,12 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       // Arena Wall Collisions
       if (snake.head.x < 18 || snake.head.x > MAP_WIDTH - 18 || snake.head.y < 18 || snake.head.y > MAP_HEIGHT - 18) {
         snake.dead = true;
-        // Drop loot on death
-        snake.segments.forEach((seg, sIdx) => {
-          if (sIdx % 2 === 0) {
-            state.orbs.push({
-              id: state.orbIdCounter++,
-              x: seg.x + (Math.random() - 0.5) * 10,
-              y: seg.y + (Math.random() - 0.5) * 10,
-              type: 'golden',
-              value: 3,
-              isLoot: true,
-            });
-          }
-        });
-        if (snake.isPlayer) setGameOver(true);
+        dropLootOrbs(snake, 10);
+        if (snake.isPlayer) {
+          snakeVsWormsAudio.playDeath();
+          setGameOver(true);
+        }
+        return;
       }
 
       // Inverse Kinematics Body Following
@@ -650,6 +722,10 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
           snake.lengthFloat += orb.value * 0.35;
           if (snake.isPlayer) {
             setScore((s) => s + orb.value * 10);
+            snakeVsWormsAudio.playEat(orb.type);
+            if (orb.type === 'boost') {
+              boostEnergyRef.current = Math.min(100, boostEnergyRef.current + 30);
+            }
             const nextLen = Math.floor(snake.lengthFloat);
             if (nextLen !== hudCacheRef.current.length) {
               hudCacheRef.current.length = nextLen;
@@ -665,35 +741,72 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
         }
       }
 
-      // Body-to-body Collisions (squared distance avoids Math.hypot in tight inner loop)
-      state.snakes.forEach((other) => {
-        if (other.id === snake.id || other.dead) return;
-        for (let i = 2; i < other.segments.length; i++) {
+      // Head-to-Head & Body-to-Body Collisions
+      for (const other of state.snakes) {
+        if (other.id === snake.id || other.dead || snake.dead) continue;
+        // Head-to-head check (longer wins; tie kills both)
+        const hdx = snake.head.x - other.head.x;
+        const hdy = snake.head.y - other.head.y;
+        if (hdx * hdx + hdy * hdy < 256) {
+          if (snake.segments.length > other.segments.length) {
+            other.dead = true;
+            dropLootOrbs(other, 8);
+            if (snake.isPlayer) {
+              setKills((k) => k + 1);
+              setScore((s) => s + 100);
+              snakeVsWormsAudio.playKill();
+            }
+            if (other.isPlayer) {
+              snakeVsWormsAudio.playDeath();
+              setGameOver(true);
+            }
+            continue;
+          } else if (other.segments.length > snake.segments.length) {
+            snake.dead = true;
+            dropLootOrbs(snake, 8);
+            if (other.isPlayer) {
+              setKills((k) => k + 1);
+              setScore((s) => s + 100);
+              snakeVsWormsAudio.playKill();
+            }
+            if (snake.isPlayer) {
+              snakeVsWormsAudio.playDeath();
+              setGameOver(true);
+            }
+            break;
+          } else {
+            snake.dead = true;
+            other.dead = true;
+            dropLootOrbs(snake, 8);
+            dropLootOrbs(other, 8);
+            if (snake.isPlayer || other.isPlayer) {
+              snakeVsWormsAudio.playDeath();
+              setGameOver(true);
+            }
+            break;
+          }
+        }
+
+        for (let i = 1; i < other.segments.length; i++) {
           const seg = other.segments[i]!;
           const cdx = snake.head.x - seg.x;
           const cdy = snake.head.y - seg.y;
           if (cdx * cdx + cdy * cdy < 196) {
             snake.dead = true;
-            // Spawn loot orbs along snake corpse
-            snake.segments.forEach((sSeg, sIdx) => {
-              if (sIdx % 2 === 0) {
-                state.orbs.push({
-                  id: state.orbIdCounter++,
-                  x: sSeg.x + (Math.random() - 0.5) * 8,
-                  y: sSeg.y + (Math.random() - 0.5) * 8,
-                  type: 'golden',
-                  value: 3,
-                  isLoot: true,
-                });
-              }
-            });
-
-            if (other.isPlayer) setKills((k) => k + 1);
-            if (snake.isPlayer) setGameOver(true);
+            dropLootOrbs(snake, 8);
+            if (other.isPlayer) {
+              setKills((k) => k + 1);
+              setScore((s) => s + 100);
+              snakeVsWormsAudio.playKill();
+            }
+            if (snake.isPlayer) {
+              snakeVsWormsAudio.playDeath();
+              setGameOver(true);
+            }
             break;
           }
         }
-      });
+      }
     });
 
     // 4. Replenish Food Orbs
@@ -710,12 +823,13 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
       });
     }
 
-    // 5. Camera Following Player
+    // 5. Camera Following Player (framerate-independent smoothing)
     if (player) {
       const targetCamX = Math.max(0, Math.min(MAP_WIDTH - CANVAS_WIDTH, player.head.x - CANVAS_WIDTH / 2));
       const targetCamY = Math.max(0, Math.min(MAP_HEIGHT - CANVAS_HEIGHT, player.head.y - CANVAS_HEIGHT / 2));
-      state.camera.x += (targetCamX - state.camera.x) * 7.5 * dt;
-      state.camera.y += (targetCamY - state.camera.y) * 7.5 * dt;
+      const camFactor = 1 - Math.exp(-7.5 * dt);
+      state.camera.x += (targetCamX - state.camera.x) * camFactor;
+      state.camera.y += (targetCamY - state.camera.y) * camFactor;
     }
 
     ctx.fillStyle = '#05070e';
@@ -822,6 +936,17 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
               </div>
             </div>
 
+            {/* Sound Mute Toggle */}
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="p-2 bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 rounded-xl text-slate-300 hover:text-white flex items-center justify-center shadow-lg pointer-events-auto cursor-pointer active:scale-95 transition-all"
+              title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+              aria-label={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+            >
+              {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
           </div>
 
           {/* MAIN 3D CANVAS ARENA */}
@@ -882,7 +1007,10 @@ export const SnakeVsWormsGame: React.FC<SnakeVsWormsProps> = ({ mode, stake, onB
               kills={kills}
               isMultiplayer={mode === 'multiplayer'}
               winnerName={mpWinner !== null ? room?.players.find(p => p.seat === mpWinner)?.displayName || `Player ${mpWinner + 1}` : null}
-              onReplay={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().rematch() : initGame}
+              rematchPending={rematchPending}
+              rematchFromOpponent={rematchFromOpponent}
+              onAcceptRematch={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().acceptRematch() : undefined}
+              onReplay={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().requestRematch() : initGame}
               onExit={onBack}
             />
           </div>

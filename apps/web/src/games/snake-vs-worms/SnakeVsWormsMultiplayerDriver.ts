@@ -55,7 +55,11 @@ export class SnakeVsWormsMultiplayerDriver {
       if (state.status === 'connected' && previous.status !== 'connected') {
         void state.requestFullStateSync().catch(() => undefined);
       }
-      if (state.status === 'connected' && (state.renderKey !== previous.renderKey || state.winner !== previous.winner) && state.gameState) {
+      if (
+        state.status === 'connected' &&
+        (state.renderKey !== previous.renderKey || state.gameState !== previous.gameState || state.winner !== previous.winner) &&
+        state.gameState
+      ) {
         this.receive(state.gameState as unknown as SnakeVsWormsState);
       }
     });

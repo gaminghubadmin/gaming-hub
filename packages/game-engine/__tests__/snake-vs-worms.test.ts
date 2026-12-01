@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { SnakeVsWormsEngine } from "../src/snake-vs-worms/engine";
 import { seededRandomSource } from '../src/rng';
+import { SnakeVsWormsValidator } from "../src/validators";
+import { SnakeVsWormsResultAdapter } from "../src/adapters/SnakeVsWormsResultAdapter";
 
 describe("SnakeVsWormsEngine - Shared World Arena Architecture", () => {
   const p0 = { userId: "user-1", seat: 0 };
@@ -492,4 +494,58 @@ describe('Snake elapsed-time synchronization', () => {
     expect(result.players[0].body[0]).not.toEqual(prior.players[0].body[0]);
   });
 
+});
+
+describe("Snake vs Worms audit regression fixes", () => {
+  it("spawns players 3+ facing inward (left) with ample runway instead of into the right wall", () => {
+    const players = Array.from({ length: 4 }, (_, seat) => ({ userId: `u-${seat}`, seat }));
+    const engine = new SnakeVsWormsEngine(players, seededRandomSource(99));
+    const p2 = engine.state.players.find((p) => p.seat === 2)!;
+    const p3 = engine.state.players.find((p) => p.seat === 3)!;
+    expect(p2.direction).toBe("left");
+    expect(p3.direction).toBe("left");
+    expect(p2.body[0].x).toBe(1700);
+    // Survives 40 ticks (~0.66s) moving straight without hitting the right wall
+    for (let i = 0; i < 40; i++) engine.tick();
+    expect(engine.state.players.find((p) => p.seat === 2)!.status).toBe("active");
+    expect(engine.state.players.find((p) => p.seat === 3)!.status).toBe("active");
+  });
+
+  it("rejects unknown actions and clears boosting on match timeout", () => {
+    const engine = new SnakeVsWormsEngine(
+      [{ userId: "u-0", seat: 0 }, { userId: "u-1", seat: 1 }],
+      seededRandomSource(7),
+    );
+    expect(engine.apply({ type: "teleport" } as any, 0).ok).toBe(false);
+    engine.apply({ type: "boost-start" }, 0);
+    expect(engine.state.players[0].isBoosting).toBe(true);
+    const timeoutRes = engine.handleTimeout("match");
+    expect(timeoutRes.finished).toBe(true);
+    expect(timeoutRes.state.players[0].isBoosting).toBe(false);
+    expect(timeoutRes.state.matchStartedAtMs).toBeNull();
+  });
+
+  it("SnakeVsWormsValidator validates string directions, 180-deg reversals, and boost energy", () => {
+    const validator = new SnakeVsWormsValidator();
+    const state = {
+      players: [
+        { playerId: "u-0", seat: 0, direction: "right", status: "active", boostEnergy: 0 },
+        { playerId: "u-1", seat: 1, direction: "left", status: "eliminated", boostEnergy: 100 },
+      ],
+    } as any;
+
+    expect(validator.validateAction(state, { type: "direction", direction: "up" }, "u-0", Date.now()).valid).toBe(true);
+    expect(validator.validateAction(state, { type: "direction", direction: "left" }, "u-0", Date.now()).valid).toBe(false);
+    expect(validator.validateAction(state, { type: "direction", direction: "diagonal" }, "u-0", Date.now()).valid).toBe(false);
+    expect(validator.validateAction(state, { type: "boost-start" }, "u-0", Date.now()).valid).toBe(false);
+    expect(validator.validateAction(state, { type: "direction", direction: "up" }, "u-1", Date.now()).valid).toBe(false);
+  });
+
+  it("SnakeVsWormsResultAdapter validates loser participant", () => {
+    const adapter = new SnakeVsWormsResultAdapter();
+    const participants = [{ userId: "u-0", seat: 0 }, { userId: "u-1", seat: 1 }];
+    expect(adapter.validateFinalResult({} as any, participants, { winner: "u-0", loser: "ghost" } as any).valid).toBe(false);
+    expect(adapter.validateFinalResult({} as any, participants, { winner: "u-0", loser: "u-0" } as any).valid).toBe(false);
+    expect(adapter.validateFinalResult({} as any, participants, { winner: "u-0", loser: "u-1" } as any).valid).toBe(true);
+  });
 });

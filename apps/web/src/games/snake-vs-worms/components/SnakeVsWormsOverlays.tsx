@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trophy, XCircle, RotateCcw, Sparkles, Award, Zap, LogOut, Flame, Shield, Swords } from 'lucide-react';
+import { Trophy, XCircle, RotateCcw, Award, Zap, LogOut, Swords, Scale, Check } from 'lucide-react';
 
 interface SnakeVsWormsOverlaysProps {
   isGameOver: boolean;
@@ -11,6 +11,9 @@ interface SnakeVsWormsOverlaysProps {
   kills: number;
   isMultiplayer: boolean;
   winnerName?: string | null;
+  rematchPending?: boolean;
+  rematchFromOpponent?: boolean;
+  onAcceptRematch?: () => void;
   onReplay: () => void;
   onExit: () => void;
 }
@@ -25,11 +28,15 @@ export const SnakeVsWormsOverlays: React.FC<SnakeVsWormsOverlaysProps> = ({
   kills,
   isMultiplayer,
   winnerName,
+  rematchPending = false,
+  rematchFromOpponent = false,
+  onAcceptRematch,
   onReplay,
   onExit,
 }) => {
   if (!isGameOver) return null;
 
+  const isNeutral = isDraw || isSpectator;
   const title = isDraw ? 'MATCH DRAW!' : isSpectator ? 'MATCH COMPLETE!' : isWin ? 'ARENA CHAMPION!' : 'ELIMINATED!';
   const subtitle = isDraw ? 'Neither player won this match.' : isWin
     ? isMultiplayer ? 'You won this match!' : 'All Rivals Defeated!'
@@ -41,7 +48,7 @@ export const SnakeVsWormsOverlays: React.FC<SnakeVsWormsOverlaysProps> = ({
     <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md overflow-y-auto animate-in fade-in select-none">
       {/* Ambient background glow */}
       <div className={`pointer-events-none absolute w-96 h-96 rounded-full blur-3xl opacity-40 ${
-        isWin ? 'bg-emerald-500' : 'bg-rose-600'
+        isWin ? 'bg-emerald-500' : isNeutral ? 'bg-amber-500' : 'bg-rose-600'
       }`} />
 
       {/* Main Glassmorphic Modal */}
@@ -50,18 +57,28 @@ export const SnakeVsWormsOverlays: React.FC<SnakeVsWormsOverlaysProps> = ({
         bg-slate-900/95 backdrop-blur-2xl
         border-2 rounded-3xl shadow-[0_0_60px_rgba(0,0,0,0.9)]
         transform animate-in zoom-in-95 duration-200
-        ${isWin ? 'border-emerald-500/60 shadow-emerald-500/20' : 'border-rose-500/60 shadow-rose-500/20'}
+        ${isWin
+          ? 'border-emerald-500/60 shadow-emerald-500/20'
+          : isNeutral
+            ? 'border-amber-500/60 shadow-amber-500/20'
+            : 'border-rose-500/60 shadow-rose-500/20'}
       `}>
         {/* Floating Top Badge */}
         <div className={`
           w-16 h-16 rounded-2xl flex items-center justify-center border-2 mb-3 shadow-lg transform -translate-y-2
           ${isWin
             ? 'bg-gradient-to-tr from-emerald-500/30 to-emerald-400/10 border-emerald-500/70 shadow-emerald-500/30 animate-bounce'
-            : 'bg-gradient-to-tr from-rose-500/30 to-rose-400/10 border-rose-500/70 shadow-rose-500/30'
+            : isNeutral
+              ? 'bg-amber-500/20 border-amber-500/60 shadow-amber-500/25'
+              : 'bg-gradient-to-tr from-rose-500/30 to-rose-400/10 border-rose-500/70 shadow-rose-500/30'
           }
         `}>
-          {isWin ? (
+          {isDraw ? (
+            <Scale className="w-9 h-9 text-amber-400" />
+          ) : isWin ? (
             <Trophy className="w-9 h-9 text-emerald-400" />
+          ) : isSpectator ? (
+            <Trophy className="w-9 h-9 text-amber-400" />
           ) : (
             <XCircle className="w-9 h-9 text-rose-400" />
           )}
@@ -70,7 +87,11 @@ export const SnakeVsWormsOverlays: React.FC<SnakeVsWormsOverlaysProps> = ({
         {/* Outcome Header */}
         <h2 className={`
           text-2xl sm:text-3xl font-black tracking-wider uppercase text-center
-          ${isWin ? 'text-emerald-400 drop-shadow-[0_0_15px_rgba(16,185,129,0.5)]' : 'text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]'}
+          ${isWin
+            ? 'text-emerald-400 drop-shadow-[0_0_15px_rgba(16,185,129,0.5)]'
+            : isNeutral
+              ? 'text-amber-400'
+              : 'text-rose-400 drop-shadow-[0_0_15px_rgba(244,63,94,0.5)]'}
         `}>
           {title}
         </h2>
@@ -119,25 +140,38 @@ export const SnakeVsWormsOverlays: React.FC<SnakeVsWormsOverlaysProps> = ({
           </div>
         </div>
 
-        {/* Practice Reward Badge */}
-        {isWin && !isMultiplayer && (
-          <div className="w-full py-2.5 px-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl font-bold text-xs text-emerald-400 mb-4 flex items-center justify-center gap-2 shadow-sm">
-            <Sparkles className="w-4 h-4 animate-pulse" />
-            <span>+50 Coins Practice Reward Claimed!</span>
-          </div>
-        )}
-
         {/* Action Buttons */}
         <div className="flex flex-col gap-2.5 w-full">
-          {!isSpectator && <button
-            onClick={onReplay}
-            className="w-full py-3.5 bg-gradient-to-r from-emerald-500 via-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs rounded-xl shadow-[0_0_20px_rgba(16,185,129,0.35)] transform hover:scale-[1.02] active:scale-[0.98] transition-all tracking-wider uppercase flex items-center justify-center gap-2"
-          >
-            <RotateCcw className="w-4 h-4" /> {isMultiplayer ? 'Request Rematch' : 'Play Again'}
-          </button>}
+          {!isSpectator && (
+            isMultiplayer && rematchFromOpponent && onAcceptRematch ? (
+              <button
+                onClick={onAcceptRematch}
+                className="w-full py-3.5 bg-gradient-to-r from-amber-500 via-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs rounded-xl shadow-[0_0_20px_rgba(245,158,11,0.35)] transform hover:scale-[1.02] active:scale-[0.98] transition-all tracking-wider uppercase flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> Accept Rematch!
+              </button>
+            ) : (
+              <button
+                onClick={onReplay}
+                disabled={isMultiplayer && rematchPending}
+                className={`w-full py-3.5 font-black text-xs rounded-xl transition-all tracking-wider uppercase flex items-center justify-center gap-2 ${
+                  isMultiplayer && rematchPending
+                    ? 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-emerald-500 via-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 shadow-[0_0_20px_rgba(16,185,129,0.35)] transform hover:scale-[1.02] active:scale-[0.98] cursor-pointer'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4" />{' '}
+                {isMultiplayer
+                  ? rematchPending
+                    ? 'Rematch Requested...'
+                    : 'Request Rematch'
+                  : 'Play Again'}
+              </button>
+            )
+          )}
           <button
             onClick={onExit}
-            className="w-full py-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white font-bold text-xs rounded-xl border border-slate-700/80 transition-colors uppercase tracking-wider flex items-center justify-center gap-2"
+            className="w-full py-3 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white font-bold text-xs rounded-xl border border-slate-700/80 transition-colors uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" /> Exit to Lobby
           </button>
