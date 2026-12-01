@@ -52,7 +52,16 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
   const mySeat = useMultiplayerStore((s) => s.mySeat);
   const matchId = useMultiplayerStore(s => s.matchId);
   const connectionStatus = useMultiplayerStore(s => s.status);
+  const rematchState = useMultiplayerStore((s) => s.rematchState);
   const roomId = room?.id;
+
+  const myUserId = room?.players?.find((p) => p.seat === mySeat)?.id ?? null;
+  const rematchPending = Boolean(rematchState?.active && myUserId && rematchState.requestedBy.includes(myUserId));
+  const rematchFromOpponent = Boolean(
+    rematchState?.active &&
+    rematchState.requestedBy.length > 0 &&
+    (!myUserId || !rematchState.requestedBy.includes(myUserId)),
+  );
 
   const player1Name = mode === "multiplayer" ? room?.players?.find((p) => p.seat === 0)?.displayName : undefined;
   const player2Name = mode === "multiplayer" ? room?.players?.find((p) => p.seat === 1)?.displayName : undefined;
@@ -89,6 +98,7 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
   const [frameHistory, setFrameHistory] = useState<SnookerFrameHistoryItem[]>([]);
   const [stateVersion, setStateVersion] = useState(1);
   const [winnerSeats, setWinnerSeats] = useState<number[]>([]);
+  const [frameWinnerSeats, setFrameWinnerSeats] = useState<number[]>([]);
 
   // 3D Perspective & Camera View State
   const [cameraMode, setCameraMode] = useState<"3d" | "2d">("3d");
@@ -132,19 +142,25 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
   const cueAnimationRef = useRef<number | null>(null);
   const turnDeadlineRef = useRef({ localDeadline: Date.now() + 20000, duration: 20000, pausedRemaining: null as number | null });
   const stateClockOffsetsRef = useRef(new WeakMap<SnookerState, number>());
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
 
-  // Web Audio Sound Effects
+  // Web Audio Sound Effects (reuses single AudioContext)
   const playSound = useCallback((type: "strike" | "pocket" | "cushion" | "foul") => {
-    if (!soundEnabledRef.current) return;
+    if (!soundEnabledRef.current || typeof window === "undefined") return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => undefined);
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.onended = () => { void ctx.close(); };
       osc.connect(gain);
       gain.connect(ctx.destination);
 
@@ -154,21 +170,21 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
         gain.gain.setValueAtTime(0.4, ctx.currentTime);
         gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.08);
         osc.start(ctx.currentTime);
-        osc.stop(ctx.currentTime + 0.08);
+        osc.stop(ctx.currentTime + 0.085);
       } else if (type === "pocket") {
         osc.frequency.setValueAtTime(240, ctx.currentTime);
         osc.frequency.exponentialRampToValueAtTime(80, ctx.currentTime + 0.22);
         gain.gain.setValueAtTime(0.5, ctx.currentTime);
         gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.22);
         osc.start(ctx.currentTime);
-        osc.stop(ctx.currentTime + 0.22);
+        osc.stop(ctx.currentTime + 0.225);
       } else if (type === "foul") {
         osc.type = "sawtooth";
         osc.frequency.setValueAtTime(160, ctx.currentTime);
         gain.gain.setValueAtTime(0.3, ctx.currentTime);
         gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
         osc.start(ctx.currentTime);
-        osc.stop(ctx.currentTime + 0.3);
+        osc.stop(ctx.currentTime + 0.305);
       }
     } catch {
       // AudioContext fallback
@@ -217,6 +233,7 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
     setFrameHistory((st.frameHistory as unknown as SnookerFrameHistoryItem[]) || []);
     setStateVersion(Number(st.stateVersion) || 1);
     setWinnerSeats(st.winnerSeats || []);
+    setFrameWinnerSeats(st.frameWinnerSeats || []);
     setStrikeProgress(0);
     const duration = st.turnDurationMs ?? 20000;
     const localDeadline = localTurnDeadline(st);
@@ -331,24 +348,31 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
       const engine = localEngineRef.current;
       if (!engine) return;
 
-      // 1. If Cue Ball is in hand after a foul, AI places cue ball in the "D" first
+      // 1. If Cue Ball is in hand after a foul, AI places cue ball at a guaranteed vacant spot in the "D"
       if (engine.state.cueBallInHand) {
-        const placeX = 165;
-        const placeY = 240 + (Math.random() - 0.5) * 30;
-        const placeRes = engine.apply({ type: "place-cue-ball", x: placeX, y: placeY }, 1);
+        const spot = SnookerRulesEngine.findVacantSpotInD(engine.state.balls);
+        const placeRes = engine.apply({ type: "place-cue-ball", x: spot.x, y: spot.y }, 1);
         if (placeRes.ok) {
           syncAuthoritativeState(placeRes.state as unknown as SnookerState);
+        } else {
+          return;
         }
       }
 
       const cue = engine.state.balls.find((b) => b.type === "cue" && !b.pocketed);
       if (!cue) return;
 
-      // 2. Handle AI color nomination in COLOR_PHASE or FREE_BALL
-      if (engine.state.frameStatus === "COLOR_PHASE" && !engine.state.nominatedBall) {
-        const availableColors: SnookerBallType[] = ["black", "pink", "blue", "brown", "green", "yellow"];
-        const chosen = availableColors[Math.floor(Math.random() * availableColors.length)];
-        engine.apply({ type: "nominate-color", color: chosen }, 1);
+      // 2. Handle AI color nomination in COLOR_PHASE or FREE_BALL (only unpocketed colors)
+      if ((engine.state.frameStatus === "COLOR_PHASE" || engine.state.frameStatus === "FREE_BALL") && !engine.state.nominatedBall) {
+        const availableColors: SnookerBallType[] = (["black", "pink", "blue", "brown", "green", "yellow"] as SnookerBallType[])
+          .filter((color) => engine.state.balls.some((b) => b.type === color && !b.pocketed));
+        if (availableColors.length > 0) {
+          const chosen = availableColors[Math.floor(Math.random() * availableColors.length)];
+          const nomRes = engine.apply({ type: "nominate-color", color: chosen }, 1);
+          if (nomRes.ok) {
+            syncAuthoritativeState(nomRes.state as unknown as SnookerState);
+          }
+        }
       }
 
       const legalTypes = SnookerRulesEngine.getLegalBallTypes(
@@ -398,6 +422,7 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return { clickX: 0, clickY: 0 };
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { clickX: 0, clickY: 0 };
 
     if (isRotated) {
       // Screen space on canvas element (0 to 480 + 2*TABLE_PAD, 0 to 960 + 2*TABLE_PAD)
@@ -799,7 +824,18 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
   const showColorPicker = isMyTurn && !isSimulating && (frameStatus === "COLOR_PHASE" || frameStatus === "FREE_BALL");
 
   return (
-    <GameWrapper title="Snooker 3D" gameId="snooker" mode={mode} stake={stake} onBack={onBack} isFullscreen isGameOver={frameStatus === "MATCH_END"} hideFloatingExitOnMobile hideFloatingExitOnDesktop>
+    <GameWrapper
+      title="Snooker 3D"
+      gameId="snooker"
+      mode={mode}
+      stake={stake}
+      onBack={onBack}
+      isFullscreen
+      isGameOver={frameStatus === "MATCH_END"}
+      readyForMultiplayer={mode !== "multiplayer" || Boolean(roomId && matchId)}
+      hideFloatingExitOnMobile
+      hideFloatingExitOnDesktop
+    >
       <div className="relative h-full w-full bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 flex flex-col items-center justify-between p-1 sm:p-2.5 md:p-3 select-none overflow-hidden">
         {/* Top Snooker Championship Broadcast HUD */}
         <SnookerHUD
@@ -1015,8 +1051,18 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
         {(frameStatus === "FRAME_END" || frameStatus === "MATCH_END") && (
           <SnookerGameOverModal
             frameStatus={frameStatus}
-            winnerSeats={winnerSeats}
+            winnerSeats={frameStatus === "FRAME_END" ? frameWinnerSeats : winnerSeats}
             mySeat={mode === "ai" ? 0 : mySeat ?? -1}
+            player1Name={player1Name}
+            player2Name={player2Name}
+            isMultiplayer={mode === "multiplayer"}
+            rematchPending={rematchPending}
+            rematchFromOpponent={rematchFromOpponent}
+            onAcceptRematch={
+              mode === "multiplayer" && mySeat != null
+                ? () => void useMultiplayerStore.getState().acceptRematch()
+                : undefined
+            }
             player1Score={player1Score}
             player2Score={player2Score}
             player1FramesWon={player1FramesWon}
@@ -1027,7 +1073,9 @@ export const SnookerGame: React.FC<SnookerGameProps> = ({
             onNextFrame={frameStatus === "FRAME_END" && (mode === "ai" || mySeat != null) ? handleNextFrame : undefined}
             onRematch={
               mode === "multiplayer"
-                ? () => void useMultiplayerStore.getState().rematch()
+                ? mySeat != null
+                  ? () => void useMultiplayerStore.getState().requestRematch()
+                  : undefined
                 : frameStatus === "MATCH_END"
                 ? () => {
                     const engine = new SnookerEngine(

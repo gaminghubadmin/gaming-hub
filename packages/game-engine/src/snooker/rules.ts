@@ -1,5 +1,10 @@
 import {
   SNOOKER_SPOTS,
+  SNOOKER_BAULK_X,
+  SNOOKER_D_RADIUS,
+  SNOOKER_TABLE_CENTER_Y,
+  SNOOKER_PLAYABLE_LEFT,
+  SNOOKER_PLAYABLE_RIGHT,
   SNOOKER_BALL_VALUES,
   SNOOKER_BALL_RADIUS,
   COLOR_CLEARANCE_ORDER,
@@ -87,9 +92,49 @@ export class SnookerRulesEngine {
       }
     }
 
-    // 3. Fallback: Place along the center line offset towards top cushion
-    colorBall.x = (home ? home.x : 480) + r * 2.5;
-    colorBall.y = home ? home.y : 240;
+    // 3. Fallback: Search nearest unoccupied point along center line toward top cushion, then baulk
+    const baseX = home ? home.x : 480;
+    const baseY = home ? home.y : SNOOKER_TABLE_CENTER_Y;
+    for (let offset = Math.ceil(r * 2); offset <= 400; offset += 2) {
+      const towardTop = { x: baseX + offset, y: baseY };
+      if (towardTop.x <= SNOOKER_PLAYABLE_RIGHT && !isOccupied(towardTop)) {
+        colorBall.x = towardTop.x;
+        colorBall.y = towardTop.y;
+        return;
+      }
+      const towardBaulk = { x: baseX - offset, y: baseY };
+      if (towardBaulk.x >= SNOOKER_PLAYABLE_LEFT && !isOccupied(towardBaulk)) {
+        colorBall.x = towardBaulk.x;
+        colorBall.y = towardBaulk.y;
+        return;
+      }
+    }
+    colorBall.x = Math.min(SNOOKER_PLAYABLE_RIGHT, baseX + r * 2.5);
+    colorBall.y = baseY;
+  }
+
+  /**
+   * Finds a vacant default spot inside the "D" for cue ball placement.
+   */
+  public static findVacantSpotInD(allBalls: SnookerBall[]): { x: number; y: number } {
+    const r = SNOOKER_BALL_RADIUS;
+    const isFree = (x: number, y: number) =>
+      x <= SNOOKER_BAULK_X &&
+      x >= SNOOKER_PLAYABLE_LEFT &&
+      Math.hypot(x - SNOOKER_BAULK_X, y - SNOOKER_TABLE_CENTER_Y) <= SNOOKER_D_RADIUS - 2 &&
+      !allBalls.some((b) => b.type !== "cue" && !b.pocketed && Math.hypot(b.x - x, b.y - y) < r * 2);
+
+    const preferred = { x: SNOOKER_SPOTS.brown.x - 30, y: SNOOKER_SPOTS.brown.y };
+    if (isFree(preferred.x, preferred.y)) return preferred;
+
+    for (let radius = 10; radius <= SNOOKER_D_RADIUS - 4; radius += 8) {
+      for (let angle = Math.PI / 2; angle <= (3 * Math.PI) / 2; angle += Math.PI / 8) {
+        const cx = SNOOKER_BAULK_X + Math.cos(angle) * radius;
+        const cy = SNOOKER_TABLE_CENTER_Y + Math.sin(angle) * radius;
+        if (isFree(cx, cy)) return { x: cx, y: cy };
+      }
+    }
+    return preferred;
   }
 
   /**
@@ -237,22 +282,29 @@ export class SnookerRulesEngine {
     const cueBallPocketed = simResult.cueBallPocketed;
 
     // ── 1. Check Foul Conditions ─────────────────────────────────────────────
-    if (cueBallPocketed) {
-      foulReason = "Cue ball pocketed (In-off)";
-      foulPenalty = 4;
-    } else if (!simResult.firstBallHit) {
+    const targetValue =
+      effectiveTarget === "RED"
+        ? 1
+        : effectiveTarget === "COLOR"
+        ? state.nominatedBall
+          ? SNOOKER_BALL_VALUES[state.nominatedBall] || 4
+          : 4
+        : SNOOKER_BALL_VALUES[effectiveTarget.toLowerCase()] || 4;
+
+    if (!simResult.firstBallHit) {
       foulReason = `No ball contacted (Target was ${effectiveTarget})`;
-      foulPenalty = 4;
+      foulPenalty = Math.max(foulPenalty, 4, targetValue);
     } else if (!legalTypes.includes(simResult.firstBallHit.type)) {
       const hitValue = SNOOKER_BALL_VALUES[simResult.firstBallHit.type] || 4;
-      const targetValue =
-        effectiveTarget === "RED"
-          ? 1
-          : effectiveTarget === "COLOR"
-          ? 7
-          : SNOOKER_BALL_VALUES[effectiveTarget.toLowerCase()] || 4;
-      foulPenalty = Math.max(4, hitValue, targetValue);
+      foulPenalty = Math.max(foulPenalty, 4, hitValue, targetValue);
       foulReason = `Hit ${simResult.firstBallHit.type.toUpperCase()} first when ${effectiveTarget} was on`;
+    }
+
+    if (cueBallPocketed) {
+      foulPenalty = Math.max(foulPenalty, 4, targetValue);
+      if (!foulReason) {
+        foulReason = "Cue ball pocketed (In-off)";
+      }
     }
 
     // Check if any illegal balls were pocketed
@@ -308,10 +360,11 @@ export class SnookerRulesEngine {
       if (cueBallPocketed || triggerRespottedBlackOnFoul) {
         const cue = balls.find((b) => b.type === "cue");
         if (cue) {
+          const spot = this.findVacantSpotInD(balls);
           cue.pocketed = false;
           cue.pocketIndex = null;
-          cue.x = SNOOKER_SPOTS.brown.x - 30;
-          cue.y = SNOOKER_SPOTS.brown.y;
+          cue.x = spot.x;
+          cue.y = spot.y;
           cue.vx = 0;
           cue.vy = 0;
         }
@@ -567,10 +620,11 @@ export class SnookerRulesEngine {
         // Place cue ball in hand in D
         const cue = balls.find((b) => b.type === "cue");
         if (cue) {
+          const spot = this.findVacantSpotInD(balls);
           cue.pocketed = false;
           cue.pocketIndex = null;
-          cue.x = SNOOKER_SPOTS.brown.x - 30;
-          cue.y = SNOOKER_SPOTS.brown.y;
+          cue.x = spot.x;
+          cue.y = spot.y;
           cue.vx = 0;
           cue.vy = 0;
         }

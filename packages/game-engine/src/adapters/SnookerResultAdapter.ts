@@ -40,11 +40,21 @@ export class SnookerResultAdapter implements IGameResultAdapter {
 
   public calculateTimeLimitResult(state: JsonObject, players: PlayerParticipant[]): TimeLimitResult {
     const s = state as any;
+    const p1Frames = typeof s.player1FramesWon === "number"
+      ? s.player1FramesWon
+      : Number(s.players?.find((p: any) => p?.seat === 0)?.framesWon ?? 0);
+    const p2Frames = typeof s.player2FramesWon === "number"
+      ? s.player2FramesWon
+      : Number(s.players?.find((p: any) => p?.seat === 1)?.framesWon ?? 0);
     const p1Score = typeof s.player1Score === "number" ? s.player1Score : this.getCurrentScore(state, 0);
     const p2Score = typeof s.player2Score === "number" ? s.player2Score : this.getCurrentScore(state, 1);
 
     let winnerSeats: number[] = [];
-    if (p1Score > p2Score) {
+    if (p1Frames > p2Frames) {
+      winnerSeats = [0];
+    } else if (p2Frames > p1Frames) {
+      winnerSeats = [1];
+    } else if (p1Score > p2Score) {
       winnerSeats = [0];
     } else if (p2Score > p1Score) {
       winnerSeats = [1];
@@ -92,6 +102,12 @@ export class SnookerResultAdapter implements IGameResultAdapter {
 
     if (proposedResult.winner && !playerIds.has(proposedResult.winner)) {
       return { valid: false, reason: `Winner ${proposedResult.winner} is not a valid participant` };
+    }
+    if (proposedResult.loser && !playerIds.has(proposedResult.loser)) {
+      return { valid: false, reason: `Loser ${proposedResult.loser} is not a valid participant` };
+    }
+    if (proposedResult.winner && proposedResult.loser && proposedResult.winner === proposedResult.loser) {
+      return { valid: false, reason: "Winner and loser cannot be the same participant" };
     }
     return { valid: true };
   }

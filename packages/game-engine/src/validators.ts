@@ -721,7 +721,7 @@ export class SnookerValidator implements GameValidator {
   ): ValidationResult {
     if (action.type === "strike" || action.type === "shot") {
       const power = (action.power as number) ?? (action.force as number);
-      if (power !== undefined && (power < 0 || power > 100)) {
+      if (power !== undefined && (typeof power !== "number" || !Number.isFinite(power) || power < 0 || power > 100)) {
         return {
           valid: false,
           reason: "Invalid strike power (must be 0-100)",
@@ -730,7 +730,7 @@ export class SnookerValidator implements GameValidator {
       }
 
       const angle = action.angle as number;
-      if (angle !== undefined && (angle < -Math.PI * 4 || angle > Math.PI * 4 || isNaN(angle))) {
+      if (angle !== undefined && (typeof angle !== "number" || !Number.isFinite(angle) || angle < -Math.PI * 4 || angle > Math.PI * 4)) {
         return {
           valid: false,
           reason: "Invalid aim angle",
@@ -739,10 +739,10 @@ export class SnookerValidator implements GameValidator {
       }
     }
 
-    if (action.type === "place_cue_ball" || action.type === "place_ball") {
+    if (action.type === "place-cue-ball" || action.type === "place_cue_ball" || action.type === "place_ball") {
       const x = action.x as number;
       const y = action.y as number;
-      if (typeof x !== "number" || typeof y !== "number" || isNaN(x) || isNaN(y)) {
+      if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 960 || y < 0 || y > 480) {
         return {
           valid: false,
           reason: "Invalid cue ball coordinates",
@@ -751,7 +751,7 @@ export class SnookerValidator implements GameValidator {
       }
     }
 
-    if (action.type === "select_color") {
+    if (action.type === "nominate-color" || action.type === "select_color") {
       const color = action.color as string;
       const validColors = ["yellow", "green", "brown", "blue", "pink", "black"];
       if (!color || !validColors.includes(color.toLowerCase())) {

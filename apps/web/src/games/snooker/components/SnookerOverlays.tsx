@@ -77,7 +77,9 @@ export const SnookerHUD: React.FC<SnookerHUDProps> = ({
   showMobileMatchPanelButton = false,
   onOpenMobileMatchPanel,
 }) => {
-  const isMyTurn = currentSeat === mySeat;
+  const isSpectator = mode === "multiplayer" && mySeat < 0;
+  const isMyTurn = !isSpectator && currentSeat === mySeat;
+  const activePlayerLabel = currentSeat === 0 ? (player1Name || "P1") : (player2Name || (mode === "ai" ? "AI" : "P2"));
   const timeRatio = Math.max(0, Math.min(1, timeLeft / maxTime));
 
   const [dismissedFoul, setDismissedFoul] = useState<string | null>(null);
@@ -150,6 +152,10 @@ export const SnookerHUD: React.FC<SnookerHUDProps> = ({
               {isMyTurn ? (
                 <span className="text-emerald-400 flex items-center gap-1 font-black text-[10px] animate-pulse">
                   <Sparkles className="w-2.5 h-2.5 text-emerald-400" /> YOUR TURN
+                </span>
+              ) : isSpectator ? (
+                <span className="text-amber-300 flex items-center gap-1 font-bold text-[10px] truncate max-w-[90px]">
+                  <Clock className="w-2.5 h-2.5 text-amber-400 shrink-0" /> {activePlayerLabel}
                 </span>
               ) : (
                 <span className="text-rose-400 flex items-center gap-1 font-bold text-[10px]">
@@ -313,6 +319,10 @@ export const SnookerHUD: React.FC<SnookerHUDProps> = ({
               {isMyTurn ? (
                 <span className="text-emerald-400 flex items-center gap-1 animate-pulse font-extrabold tracking-wide text-xs">
                   <Sparkles className="w-3 h-3 text-emerald-400" /> YOUR TURN
+                </span>
+              ) : isSpectator ? (
+                <span className="text-amber-300 flex items-center gap-1 font-bold text-xs truncate max-w-[120px]">
+                  <Clock className="w-3 h-3 text-amber-400 shrink-0" /> {activePlayerLabel}&apos;S TURN
                 </span>
               ) : (
                 <span className="text-rose-400 flex items-center gap-1 font-bold text-xs">
@@ -798,6 +808,12 @@ interface SnookerGameOverModalProps {
   frameStatus: SnookerFrameStatus;
   winnerSeats: number[];
   mySeat: number;
+  player1Name?: string;
+  player2Name?: string;
+  isMultiplayer?: boolean;
+  rematchPending?: boolean;
+  rematchFromOpponent?: boolean;
+  onAcceptRematch?: () => void;
   player1Score: number;
   player2Score: number;
   player1FramesWon: number;
@@ -814,6 +830,12 @@ export const SnookerGameOverModal: React.FC<SnookerGameOverModalProps> = ({
   frameStatus,
   winnerSeats,
   mySeat,
+  player1Name,
+  player2Name,
+  isMultiplayer = false,
+  rematchPending = false,
+  rematchFromOpponent = false,
+  onAcceptRematch,
   player1Score,
   player2Score,
   player1FramesWon,
@@ -825,56 +847,77 @@ export const SnookerGameOverModal: React.FC<SnookerGameOverModalProps> = ({
   onRematch,
   onExit,
 }) => {
-  const isWinner = winnerSeats.includes(mySeat);
+  const isSpectator = mySeat < 0;
+  const isDraw = winnerSeats.length === 0;
+  const isWinner = !isSpectator && winnerSeats.includes(mySeat);
   const isMatchOver = frameStatus === "MATCH_END";
+  const p1Label = player1Name || "Player 1";
+  const p2Label = player2Name || (isMultiplayer ? "Player 2" : "AI Bot");
+  const winnerLabel = winnerSeats[0] === 0 ? p1Label : winnerSeats[0] === 1 ? p2Label : null;
+
+  const heading = isMatchOver
+    ? isDraw
+      ? "MATCH DRAW!"
+      : isSpectator
+      ? `${(winnerLabel || "PLAYER").toUpperCase()} WINS!`
+      : isWinner
+      ? "MATCH WON!"
+      : "MATCH LOST"
+    : isDraw
+    ? `FRAME ${frameNumber} TIED`
+    : isSpectator
+    ? `FRAME ${frameNumber}: ${(winnerLabel || "PLAYER").toUpperCase()}`
+    : isWinner
+    ? `FRAME ${frameNumber} WON!`
+    : `FRAME ${frameNumber} LOST`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-in fade-in">
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 max-w-md w-full shadow-2xl flex flex-col items-center text-center">
         <div
           className={`w-20 h-20 rounded-full flex items-center justify-center mb-4 shadow-xl ${
-            isWinner
+            isWinner || (isSpectator && !isDraw)
               ? "bg-gradient-to-tr from-amber-500 to-yellow-300 text-slate-950"
+              : isDraw
+              ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
               : "bg-slate-800 text-slate-400"
           }`}
         >
           <Trophy className="w-10 h-10" />
         </div>
 
-        <h2 className="text-3xl font-black text-white mb-1">
-          {isMatchOver
-            ? isWinner
-              ? "MATCH WON!"
-              : "MATCH LOST"
-            : isWinner
-            ? `FRAME ${frameNumber} WON!`
-            : `FRAME ${frameNumber} LOST`}
-        </h2>
+        <h2 className="text-3xl font-black text-white mb-1">{heading}</h2>
         <p className="text-sm text-slate-400 mb-6">
           {isMatchOver
-            ? "Outstanding championship snooker performance!"
+            ? isDraw
+              ? "Scores and highest breaks were tied."
+              : "Outstanding championship snooker performance!"
             : `Frame ${frameNumber} concluded. Prepare for the next frame!`}
         </p>
 
         {/* Current Score Summary */}
         <div className="w-full bg-slate-950/60 rounded-2xl p-4 border border-slate-800/80 mb-4 flex justify-around">
           <div>
-            <div className="text-xs text-slate-400 font-semibold">Your Score</div>
+            <div className="text-xs text-slate-400 font-semibold truncate max-w-[120px]">
+              {isSpectator ? p1Label : "Your Score"}
+            </div>
             <div className="text-2xl font-black text-amber-400">
-              {mySeat === 0 ? player1Score : player2Score}
+              {isSpectator || mySeat === 0 ? player1Score : player2Score}
             </div>
             <div className="text-[10px] text-slate-500">
-              Frames Won: {mySeat === 0 ? player1FramesWon : player2FramesWon}
+              Frames Won: {isSpectator || mySeat === 0 ? player1FramesWon : player2FramesWon}
             </div>
           </div>
           <div className="w-px bg-slate-800" />
           <div>
-            <div className="text-xs text-slate-400 font-semibold">Opponent Score</div>
+            <div className="text-xs text-slate-400 font-semibold truncate max-w-[120px]">
+              {isSpectator ? p2Label : "Opponent Score"}
+            </div>
             <div className="text-2xl font-black text-slate-300">
-              {mySeat === 0 ? player2Score : player1Score}
+              {isSpectator || mySeat === 0 ? player2Score : player1Score}
             </div>
             <div className="text-[10px] text-slate-500">
-              Frames Won: {mySeat === 0 ? player2FramesWon : player1FramesWon}
+              Frames Won: {isSpectator || mySeat === 0 ? player2FramesWon : player1FramesWon}
             </div>
           </div>
         </div>
@@ -899,7 +942,7 @@ export const SnookerGameOverModal: React.FC<SnookerGameOverModalProps> = ({
         )}
 
         <div className="flex gap-3 w-full">
-          {!isMatchOver && onNextFrame && (
+          {!isMatchOver && !isSpectator && onNextFrame && (
             <button
               onClick={onNextFrame}
               className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-black hover:brightness-110 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
@@ -907,13 +950,28 @@ export const SnookerGameOverModal: React.FC<SnookerGameOverModalProps> = ({
               Next Frame →
             </button>
           )}
-          {isMatchOver && onRematch && (
-            <button
-              onClick={onRematch}
-              className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 font-bold hover:brightness-110 transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" /> Rematch
-            </button>
+          {isMatchOver && !isSpectator && (
+            isMultiplayer && rematchFromOpponent && onAcceptRematch ? (
+              <button
+                onClick={onAcceptRematch}
+                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-black hover:brightness-110 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> Accept Rematch!
+              </button>
+            ) : onRematch ? (
+              <button
+                onClick={onRematch}
+                disabled={isMultiplayer && rematchPending}
+                className={`flex-1 py-3 px-4 rounded-xl font-bold transition-all flex items-center justify-center gap-2 ${
+                  isMultiplayer && rematchPending
+                    ? "bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed"
+                    : "bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 hover:brightness-110 shadow-lg shadow-amber-500/20 cursor-pointer"
+                }`}
+              >
+                <RefreshCw className="w-4 h-4" />{" "}
+                {isMultiplayer ? (rematchPending ? "Rematch Requested..." : "Request Rematch") : "Rematch"}
+              </button>
+            ) : null
           )}
           <button
             onClick={onExit}

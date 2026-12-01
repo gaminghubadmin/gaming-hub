@@ -467,11 +467,14 @@ export class SnookerEngine implements EngineInstance {
       }
 
       case "resign": {
+        const winnerSeat = 1 - seat;
+        const winnerPlayer = this.state.players.find((p) => p.seat === winnerSeat) ?? this.state.players[winnerSeat];
         this.state.finished = true;
         this.state.matchStatus = "FINISHED";
         this.state.frameStatus = "MATCH_END";
-        this.state.winnerSeats = [1 - seat];
-        this.state.winnerIds = [this.state.players[1 - seat].userId];
+        this.state.winnerSeats = [winnerSeat];
+        this.state.winnerIds = winnerPlayer ? [winnerPlayer.userId] : [];
+        this.state.shotPlaybackEndsAtMs = 0;
         this.state.stateVersion++;
         this.state.keyframes = [];
         return { ok: true, state: this.state, events: [{ type: "SNOOKER_MATCH_RESIGNED", seat }],
@@ -572,10 +575,16 @@ export class SnookerEngine implements EngineInstance {
     }
 
     if (kind === "match") {
+      const p1Frames = this.state.player1FramesWon;
+      const p2Frames = this.state.player2FramesWon;
       const p1Score = this.state.player1Score;
       const p2Score = this.state.player2Score;
       let winnerSeats: number[] = [];
-      if (p1Score > p2Score) {
+      if (p1Frames > p2Frames) {
+        winnerSeats = [0];
+      } else if (p2Frames > p1Frames) {
+        winnerSeats = [1];
+      } else if (p1Score > p2Score) {
         winnerSeats = [0];
       } else if (p2Score > p1Score) {
         winnerSeats = [1];
@@ -594,8 +603,11 @@ export class SnookerEngine implements EngineInstance {
       this.state.matchStatus = "FINISHED";
       this.state.frameStatus = "MATCH_END";
       this.state.keyframes = [];
+      this.state.shotPlaybackEndsAtMs = 0;
       this.state.winnerSeats = winnerSeats;
-      this.state.winnerIds = winnerSeats.map((s) => this.state.players[s]?.userId).filter(Boolean) as string[];
+      this.state.winnerIds = winnerSeats
+        .map((s) => this.state.players.find((p) => p.seat === s)?.userId)
+        .filter(Boolean) as string[];
 
       const events: EngineEvent[] = [
         {

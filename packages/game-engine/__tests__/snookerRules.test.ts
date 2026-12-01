@@ -8,6 +8,8 @@ import {
   type SnookerState,
 } from "../src/snooker/types";
 import { createInitialSnookerSetup } from "../src/snooker/physics";
+import { SnookerValidator } from "../src/validators";
+import { SnookerResultAdapter } from "../src/adapters/SnookerResultAdapter";
 
 describe("Snooker Rules & Engine WPBSA Comprehensive Audit Test Suite", () => {
   let engine: SnookerEngine;
@@ -405,5 +407,74 @@ describe("Snooker Rules & Engine WPBSA Comprehensive Audit Test Suite", () => {
     engine.state.finished = true;
     const res = engine.apply({ type: "strike", angle: 0, power: 0.5 }, 0);
     expect(res.ok).toBe(false);
+  });
+
+  // ── J. AUDIT REGRESSION FIXES ─────────────────────────────────────────────
+  it("J1. Multi-frame match timeout prioritizes framesWon over current frame score in engine and adapter", () => {
+    const multiEngine = new SnookerEngine(
+      [{ userId: "u1", seat: 0 }, { userId: "u2", seat: 1 }],
+      undefined,
+      { bestOf: 3 },
+    );
+    multiEngine.state.player1FramesWon = 1;
+    multiEngine.state.player2FramesWon = 0;
+    multiEngine.state.player1Score = 0;
+    multiEngine.state.player2Score = 35;
+
+    const adapter = new SnookerResultAdapter();
+    const participants = [{ userId: "u1", seat: 0 }, { userId: "u2", seat: 1 }];
+    const adapterRes = adapter.calculateTimeLimitResult(multiEngine.state as any, participants);
+    expect(adapterRes.winnerSeats).toEqual([0]);
+    expect(adapterRes.winnerIds).toEqual(["u1"]);
+    expect(adapterRes.loserId).toBe("u2");
+
+    const timeoutRes = multiEngine.handleTimeout("match");
+    expect(timeoutRes.finished).toBe(true);
+    expect(timeoutRes.winnerSeats).toEqual([0]);
+
+    expect(adapter.validateFinalResult(multiEngine.state as any, participants, { winner: "u1", loser: "ghost" } as any).valid).toBe(false);
+    expect(adapter.validateFinalResult(multiEngine.state as any, participants, { winner: "u1", loser: "u1" } as any).valid).toBe(false);
+    expect(adapter.validateFinalResult(multiEngine.state as any, participants, { winner: "u1", loser: "u2" } as any).valid).toBe(true);
+  });
+
+  it("J2. SnookerValidator validates hyphenated actions and rejects NaN power", () => {
+    const validator = new SnookerValidator();
+    expect(validator.validateAction({}, { type: "strike", power: Number.NaN, angle: 0 }, "u1", Date.now()).valid).toBe(false);
+    expect(validator.validateAction({}, { type: "place-cue-ball", x: 160, y: 240 }, "u1", Date.now()).valid).toBe(true);
+    expect(validator.validateAction({}, { type: "place-cue-ball", x: 2000, y: 240 }, "u1", Date.now()).valid).toBe(false);
+    expect(validator.validateAction({}, { type: "nominate-color", color: "black" }, "u1", Date.now()).valid).toBe(true);
+    expect(validator.validateAction({}, { type: "nominate-color", color: "purple" }, "u1", Date.now()).valid).toBe(false);
+  });
+
+  it("J3. WPBSA foul penalty awards max(4, hitValue, targetValue) on in-off after hitting Black, and 4 on unnominated color foul", () => {
+    const balls = createInitialSnookerSetup();
+    const black = balls.find((b) => b.type === "black")!;
+    const red = balls.find((b) => b.type === "red")!;
+
+    // Hit Black first while RED is on AND pocket cue ball -> 7-point foul (not 4)
+    const inOffBlack = SnookerRulesEngine.evaluateShot(
+      engine.state,
+      { balls, keyframes: [], pocketedBallIds: ["ball-cue"], firstBallHit: black, cueBallPocketed: true, totalCollisions: 1 },
+      0,
+    );
+    expect(inOffBlack.foulPenalty).toBe(7);
+
+    // Unnominated COLOR phase hitting Red first -> 4-point foul (not 7)
+    const colorPhaseState: SnookerState = { ...engine.state, targetBall: "COLOR", frameStatus: "COLOR_PHASE", nominatedBall: null };
+    const colorFoul = SnookerRulesEngine.evaluateShot(
+      colorPhaseState,
+      { balls, keyframes: [], pocketedBallIds: [], firstBallHit: red, cueBallPocketed: false, totalCollisions: 1 },
+      0,
+    );
+    expect(colorFoul.foulPenalty).toBe(4);
+  });
+
+  it("J4. findVacantSpotInD avoids overlapping an obstacle ball at default cue spot", () => {
+    const balls = createInitialSnookerSetup();
+    const obstacle = balls.find((b) => b.type === "red")!;
+    obstacle.x = SNOOKER_SPOTS.brown.x - 30;
+    obstacle.y = SNOOKER_SPOTS.brown.y;
+    const spot = SnookerRulesEngine.findVacantSpotInD(balls);
+    expect(Math.hypot(spot.x - obstacle.x, spot.y - obstacle.y)).toBeGreaterThanOrEqual(17);
   });
 });

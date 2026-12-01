@@ -66,7 +66,7 @@ export class SnookerMultiplayerDriver {
       if (state.status === 'connected' && prev.status !== 'connected') {
         void state.requestFullStateSync().catch(() => undefined);
       }
-      if (state.renderKey !== prev.renderKey || state.winner !== prev.winner) {
+      if (state.renderKey !== prev.renderKey || state.gameState !== prev.gameState || state.winner !== prev.winner) {
         if (state.gameState) this.applyState(state.gameState as unknown as SnookerState, this.awaitingReconnect);
       }
     });
