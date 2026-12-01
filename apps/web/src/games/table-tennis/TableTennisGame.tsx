@@ -14,8 +14,9 @@ import {
 } from '@gaming-hub/game-engine';
 import { TABLE_TENNIS_VISUAL_CONFIG, type CameraState } from './constants/tableTennisVisualConfig';
 import { TableTennis3DRenderer } from './utils/tableTennis3DRenderer';
+import { tableTennisAudio } from './utils/tableTennisAudio';
 import { TableTennisOverlays } from './components/TableTennisOverlays';
-import { Timer, Users, X, LogOut } from 'lucide-react';
+import { Timer, Users, X, LogOut, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 
 interface TableTennisProps {
   mode: 'ai' | 'multiplayer';
@@ -73,7 +74,7 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   const [isMatchPoint, setIsMatchPoint] = useState(false);
   const [isDeuce, setIsDeuce] = useState(false);
   const [showMobilePanel, setShowMobilePanel] = useState(false);
-  const [, setConnectionStatus] = useState<'connected' | 'reconnecting' | 'disconnected'>('connected');
+  const [isMuted, setIsMuted] = useState(false);
   const [pointAnimation, setPointAnimation] = useState<{ winner: number; reason: string } | null>(null);
   const [remainingTime, setRemainingTime] = useState(180);
   const [endReason, setEndReason] = useState<string | null>(null);
@@ -134,7 +135,34 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   const roomId = room?.id;
   const matchId = useMultiplayerStore((s) => s.matchId);
   const connectionStatus = useMultiplayerStore((s) => s.status);
+  const rematchState = useMultiplayerStore((s) => s.rematchState);
   const pointTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTouchServeAtRef = useRef(0);
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      tableTennisAudio.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pointTimeoutRef.current) {
+        clearTimeout(pointTimeoutRef.current);
+        pointTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  const myUserId = room?.players?.find((p) => p.seat === mySeat)?.id ?? null;
+  const rematchPending = Boolean(rematchState?.active && myUserId && rematchState.requestedBy.includes(myUserId));
+  const rematchFromOpponent = Boolean(
+    rematchState?.active &&
+    rematchState.requestedBy.length > 0 &&
+    (!myUserId || !rematchState.requestedBy.includes(myUserId)),
+  );
 
   // Derive player names
   const p1Name = mode === 'multiplayer'
@@ -204,18 +232,35 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   // Multiplayer Driver Lifecycle
   useEffect(() => {
     if (mode === 'multiplayer' && room && matchId && !multiplayerInitializedRef.current) {
-      const names = room.players.map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
-      names.sort((a, b) => {
-        const seatA = room.players.find((p) => p.displayName === a)?.seat ?? 0;
-        const seatB = room.players.find((p) => p.displayName === b)?.seat ?? 0;
-        return seatA - seatB;
-      });
+      const names = [...room.players]
+        .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
+        .map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
 
       const driver = new TableTennisMultiplayerDriver(mySeat, names, matchId, room.id);
       setWinner(null);
       stateRef.current.winner = null;
+      setGameState('waiting');
+      stateRef.current.gameState = 'waiting';
       setEndReason(null);
       setPointAnimation(null);
+      setP1Score(0);
+      setP2Score(0);
+      setP1Sets(0);
+      setP2Sets(0);
+      setRallyCount(0);
+      setBallSpeed(5.0);
+      setRemainingTime(180);
+      hudCacheRef.current = {
+        p1Score: 0,
+        p2Score: 0,
+        p1Sets: 0,
+        p2Sets: 0,
+        rallyCount: 0,
+        ballSpeedTenths: 50,
+        remainingTime: 180,
+        server: 1,
+        gameState: 'waiting',
+      };
       trailRef.current = [];
       particlesRef.current = [];
       driverRef.current = driver;
@@ -224,8 +269,8 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       driver.setOnStateUpdate((state: TableTennisState, restoreInput: boolean) => {
         if (!state || !state.players) return;
 
-        const p1State = state.players[0];
-        const p2State = state.players[1];
+        const p1State = state.players.find((p) => p.seat === 0) ?? state.players[0];
+        const p2State = state.players.find((p) => p.seat === 1) ?? state.players[1];
 
         if (restoreInput && p1State && p2State) {
           p1Ref.current.y = p1Ref.current.targetY = p1State.paddleY;
@@ -243,6 +288,9 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
         }
 
         if (typeof state.rallyCount === 'number') {
+          if (state.rallyCount > rallyCountRef.current) {
+            tableTennisAudio.playPaddleHit(state.ball?.speed ?? 5.0);
+          }
           rallyCountRef.current = state.rallyCount;
           if (state.rallyCount !== hud.rallyCount) { hud.rallyCount = state.rallyCount; setRallyCount(state.rallyCount); }
         }
@@ -258,10 +306,13 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
           ballRef.current.inPlay = false;
           trailRef.current = [];
           if (state.waitingForServe && !state.finished) {
+            const servingPlayer = state.players.find((p) => p.seat === state.servingSeat) ?? state.players[state.servingSeat];
             ballRef.current.x = state.servingSeat === 0 ? 43 : LOGICAL_WIDTH - 43;
-            ballRef.current.y = (state.players[state.servingSeat]?.paddleY ?? 160) + PADDLE_HEIGHT / 2;
+            ballRef.current.y = (servingPlayer?.paddleY ?? 160) + PADDLE_HEIGHT / 2;
+            ballRef.current.z = 32;
             ballRef.current.vx = 0;
             ballRef.current.vy = 0;
+            ballRef.current.vz = 0;
           }
         }
 
@@ -290,11 +341,11 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
 
         setIsMatchPoint(state.matchPointSeat !== null);
         setIsDeuce(!!state.deuce);
-        setConnectionStatus('connected');
       });
 
       driver.setOnPointScored((winnerSeat: number, reason: string) => {
         spawnParticles(ballRef.current.x, ballRef.current.y, winnerSeat === mySeat ? '#10b981' : '#f43f5e', 20, 1.5);
+        tableTennisAudio.playPointScored(mySeat !== null && winnerSeat === mySeat);
         setPointAnimation({ winner: winnerSeat, reason });
         if (pointTimeoutRef.current) clearTimeout(pointTimeoutRef.current);
         pointTimeoutRef.current = setTimeout(() => setPointAnimation(null), 1400);
@@ -306,6 +357,9 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
         setGameState('gameover');
         stateRef.current.winner = nextWinner;
         stateRef.current.gameState = 'gameover';
+        tableTennisAudio.playMatchEnd(
+          winnerSeat === null ? 'draw' : mySeat !== null && winnerSeat === mySeat ? 'win' : 'lose',
+        );
       });
 
       driver.start();
@@ -323,7 +377,18 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
 
   // Keyboard Handlers (Left/Right & Up/Down support)
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!target || typeof target !== 'object') return false;
+      const el = target as { tagName?: string; isContentEditable?: boolean };
+      const tag = el.tagName?.toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault?.();
+      }
       if (mode === 'multiplayer') {
         if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
           keysRef.current.up = true;
@@ -416,6 +481,7 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       trailRef.current = [];
       rallyCountRef.current = 0;
       setRallyCount(0);
+      tableTennisAudio.playPaddleHit(5.0);
     }
   }, []);
 
@@ -440,8 +506,10 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
     setBallSpeed(5.0);
 
     setPointAnimation({ winner: player === 1 ? 0 : 1, reason: 'POINT' });
-    setTimeout(() => {
+    if (pointTimeoutRef.current) clearTimeout(pointTimeoutRef.current);
+    pointTimeoutRef.current = setTimeout(() => {
       setPointAnimation(null);
+      pointTimeoutRef.current = null;
     }, 1200);
 
     spawnParticles(ballRef.current.x, ballRef.current.y, '#facc15', 24, 2);
@@ -452,7 +520,9 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       setGameState('gameover');
       setWinner(state.winner);
       setEndReason('POINTS_REACHED');
+      tableTennisAudio.playMatchEnd(state.winner === 1 ? 'win' : 'lose');
     } else {
+      tableTennisAudio.playPointScored(player === 1);
       const totalPoints = state.p1Score + state.p2Score;
       const isD = state.p1Score >= 10 && state.p2Score >= 10;
       setIsDeuce(isD);
@@ -470,10 +540,15 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       setGameState('serving');
       setCurrentServer(state.server);
       ballRef.current.inPlay = false;
+      ballRef.current.z = 32;
     }
   }, [spawnParticles]);
 
   const resetGame = useCallback(() => {
+    if (pointTimeoutRef.current) {
+      clearTimeout(pointTimeoutRef.current);
+      pointTimeoutRef.current = null;
+    }
     const state = stateRef.current;
     state.p1Score = 0;
     state.p2Score = 0;
@@ -492,6 +567,7 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
     trailRef.current = [];
     particlesRef.current = [];
     ballRef.current.inPlay = false;
+    ballRef.current.z = 32;
     rallyCountRef.current = 0;
     setRallyCount(0);
     setBallSpeed(5.0);
@@ -589,163 +665,184 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       trailRef.current.push({ x: ball.x, y: ball.y });
       if (trailRef.current.length > 8) trailRef.current.shift();
 
-      const prevX = ball.x;
-      const prevY = ball.y;
-      const prevZ = ball.z;
-      const hitter = ball.lastHitter ?? (state.server === 1 ? 0 : 1);
+      const subSteps = Math.max(1, Math.min(4, Math.ceil(dt / (1 / 60))));
+      const stepScale = (dt * 60) / subSteps;
 
-      ball.x += ball.vx * (dt * 60);
-      ball.y += ball.vy * (dt * 60);
-      const effGravity = ball.currentRallyState === 'rally' ? getEffectiveGravity(ball.speed) : 0.08;
-      ball.vz -= effGravity * (dt * 60);
-      ball.z += ball.vz * (dt * 60);
+      for (let step = 0; step < subSteps && ball.inPlay; step++) {
+        const prevX = ball.x;
+        const prevY = ball.y;
+        const prevZ = ball.z;
+        const hitter = ball.lastHitter ?? (state.server === 1 ? 0 : 1);
 
-      // Net crossing & net collision check
-      const crossedNet = (prevX < 300 && ball.x >= 300) || (prevX > 300 && ball.x <= 300);
-      if (crossedNet) {
-        const frac = Math.abs(ball.x - prevX) > 1e-6 ? Math.abs(300 - prevX) / Math.abs(ball.x - prevX) : 0.5;
-        const zAtNet = prevZ + (ball.z - prevZ) * frac;
-        if (zAtNet <= 34) {
-          handleScore(hitter === 0 ? 2 : 1);
-          return;
+        ball.x += ball.vx * stepScale;
+        ball.y += ball.vy * stepScale;
+        const effGravity = ball.currentRallyState === 'rally' ? getEffectiveGravity(ball.speed) : 0.08;
+        ball.vz -= effGravity * stepScale;
+        ball.z += ball.vz * stepScale;
+
+        // Net crossing & net collision check
+        const crossedNet = (prevX < 300 && ball.x >= 300) || (prevX > 300 && ball.x <= 300);
+        if (crossedNet) {
+          const frac = Math.abs(ball.x - prevX) > 1e-6 ? Math.abs(300 - prevX) / Math.abs(ball.x - prevX) : 0.5;
+          const zAtNet = prevZ + (ball.z - prevZ) * frac;
+          if (zAtNet <= 34) {
+            tableTennisAudio.playNetHit();
+            handleScore(hitter === 0 ? 2 : 1);
+            break;
+          }
+          ball.netCrossed = true;
         }
-        ball.netCrossed = true;
-      }
-      ball.ballSide = (ball.x < 300 ? 0 : 1) as 0 | 1;
+        ball.ballSide = (ball.x < 300 ? 0 : 1) as 0 | 1;
 
-      // Side exits end the rally; a table has no walls to return the ball.
-      if (ball.y < 0 || ball.y > LOGICAL_HEIGHT) {
-        handleScore(hitter === 0 ? 2 : 1);
-        return;
-      }
+        // Side exits end the rally; a table has no walls to return the ball.
+        if (ball.y < 0 || ball.y > LOGICAL_HEIGHT) {
+          handleScore(hitter === 0 ? 2 : 1);
+          break;
+        }
 
-      // Table bounce check (z <= 0)
-      if (ball.z <= 0) {
-        const frac = Math.abs(ball.z - prevZ) > 1e-6 ? Math.max(0, Math.min(1, (0 - prevZ) / (ball.z - prevZ))) : 1;
-        const bounceX = prevX + (ball.x - prevX) * frac;
-        const bounceY = prevY + (ball.y - prevY) * frac;
-        const bounceSide = (bounceX < 300 ? 0 : 1) as 0 | 1;
-        const isOnTable = bounceX >= 0 && bounceX <= LOGICAL_WIDTH && bounceY >= 0 && bounceY <= LOGICAL_HEIGHT;
+        // Table bounce check (z <= 0)
+        if (ball.z <= 0) {
+          const frac = Math.abs(ball.z - prevZ) > 1e-6 ? Math.max(0, Math.min(1, (0 - prevZ) / (ball.z - prevZ))) : 1;
+          const bounceX = prevX + (ball.x - prevX) * frac;
+          const bounceY = prevY + (ball.y - prevY) * frac;
+          const bounceSide = (bounceX < 300 ? 0 : 1) as 0 | 1;
+          const isOnTable = bounceX >= 0 && bounceX <= LOGICAL_WIDTH && bounceY >= 0 && bounceY <= LOGICAL_HEIGHT;
 
-        if (isOnTable) {
-          ball.z = 0;
-          if (ball.currentRallyState === 'serve') {
-            if (ball.bounceCountAfterHit === 0) {
-              if (bounceSide === hitter) {
+          if (isOnTable) {
+            ball.z = 0;
+            tableTennisAudio.playTableBounce();
+            if (ball.currentRallyState === 'serve') {
+              if (ball.bounceCountAfterHit === 0) {
+                if (bounceSide === hitter) {
+                  ball.bounceCountAfterHit = 1;
+                  ball.bounceCount++;
+                  const distToNet = Math.max(1, Math.abs(300 - bounceX));
+                  const tNet = distToNet / Math.max(0.1, Math.abs(ball.vx));
+                  ball.vz = (50 + 0.5 * 0.08 * tNet * tNet) / tNet;
+                } else {
+                  handleScore(hitter === 0 ? 2 : 1);
+                  break;
+                }
+              } else if (ball.bounceCountAfterHit === 1) {
+                if (ball.netCrossed && bounceSide === (1 - hitter)) {
+                  ball.bounceCountAfterHit = 2;
+                  ball.bounceCount++;
+                  ball.currentRallyState = 'rally';
+                  ball.vz = Math.max(2.0, Math.abs(ball.vz) * 0.78);
+                } else {
+                  handleScore(hitter === 0 ? 2 : 1);
+                  break;
+                }
+              } else {
+                handleScore(hitter === 0 ? 1 : 2);
+                break;
+              }
+            } else {
+              // Normal rally shot!
+              if (!ball.netCrossed || bounceSide === hitter) {
+                // Bounced on shooter's side before crossing net!
+                handleScore(hitter === 0 ? 2 : 1);
+                break;
+              }
+              if (ball.bounceCountAfterHit === 0) {
                 ball.bounceCountAfterHit = 1;
                 ball.bounceCount++;
-                const distToNet = Math.max(1, Math.abs(300 - bounceX));
-                const tNet = distToNet / Math.max(0.1, Math.abs(ball.vx));
-                ball.vz = (50 + 0.5 * 0.08 * tNet * tNet) / tNet;
+                ball.vz = Math.max(1.8, Math.abs(ball.vz) * 0.78);
               } else {
-                handleScore(hitter === 0 ? 2 : 1);
-                return;
+                handleScore(hitter === 0 ? 1 : 2);
+                break;
               }
-            } else if (ball.bounceCountAfterHit === 1) {
-              if (ball.netCrossed && bounceSide === (1 - hitter)) {
-                ball.bounceCountAfterHit = 2;
-                ball.bounceCount++;
-                ball.currentRallyState = 'rally';
-                ball.vz = Math.max(2.0, Math.abs(ball.vz) * 0.78);
-              } else {
-                handleScore(hitter === 0 ? 2 : 1);
-                return;
-              }
-            } else {
-              handleScore(hitter === 0 ? 1 : 2);
-              return;
             }
           } else {
-            // Normal rally shot!
-            if (!ball.netCrossed || bounceSide === hitter) {
-              // Bounced on shooter's side before crossing net!
-              handleScore(hitter === 0 ? 2 : 1);
-              return;
-            }
             if (ball.bounceCountAfterHit === 0) {
-              ball.bounceCountAfterHit = 1;
-              ball.bounceCount++;
-              ball.vz = Math.max(1.8, Math.abs(ball.vz) * 0.78);
+              handleScore(hitter === 0 ? 2 : 1);
             } else {
               handleScore(hitter === 0 ? 1 : 2);
-              return;
             }
+            break;
           }
-        } else {
-          if (ball.bounceCountAfterHit === 0) {
-            handleScore(hitter === 0 ? 2 : 1);
-          } else {
-            handleScore(hitter === 0 ? 1 : 2);
-          }
-          return;
+        }
+
+        const ballRadius = 6;
+
+        // P1 Paddle Collision (with anti-tunneling margin)
+        if (
+          ball.inPlay && ball.vx < 0 &&
+          ball.x - ballRadius <= 48 &&
+          ball.x + ballRadius >= 10 &&
+          ball.y >= p1.y - ballRadius - 6 &&
+          ball.y <= p1.y + 80 + ballRadius + 6
+        ) {
+          ball.x = 36 + ballRadius;
+          ball.speed = Math.min(ball.speed + 0.80, 15.0);
+          setBallSpeed(ball.speed);
+
+          const hitPos = (ball.y - (p1.y + 40)) / 40;
+          const shot = tableTennisShot(ball.x, ball.y, 1, ball.speed,
+            hitPos * 0.3 + Math.max(-0.06, Math.min(0.06, p1.vy * 0.01)));
+          ball.vx = shot.vx;
+          ball.vy = shot.vy;
+          ball.z = 32;
+          ball.vz = computeRallyLaunchVz(ball.x, shot.vx, 1, ball.speed);
+          ball.lastHitter = 0;
+          ball.ballSide = 0;
+          ball.netCrossed = false;
+          ball.bounceCountAfterHit = 0;
+          ball.bounceCount = 0;
+          ball.currentRallyState = 'rally';
+          const hitCount = Math.round(12 * Math.min(2, ball.speed / 5.0));
+          spawnParticles(ball.x, ball.y, '#f43f5e', hitCount, ball.speed / 5.0);
+          tableTennisAudio.playPaddleHit(ball.speed);
+          rallyCountRef.current++;
+          setRallyCount(rallyCountRef.current);
+        }
+
+        // P2 Paddle Collision (with anti-tunneling margin)
+        if (
+          ball.inPlay && ball.vx > 0 &&
+          ball.x + ballRadius >= LOGICAL_WIDTH - 48 &&
+          ball.x - ballRadius <= LOGICAL_WIDTH - 10 &&
+          ball.y >= p2.y - ballRadius - 6 &&
+          ball.y <= p2.y + 80 + ballRadius + 6
+        ) {
+          ball.x = LOGICAL_WIDTH - 36 - ballRadius;
+          ball.speed = Math.min(ball.speed + 0.80, 15.0);
+          setBallSpeed(ball.speed);
+
+          const hitPos = (ball.y - (p2.y + 40)) / 40;
+          const shot = tableTennisShot(ball.x, ball.y, -1, ball.speed, hitPos * 0.3);
+          ball.vx = shot.vx;
+          ball.vy = shot.vy;
+          ball.z = 32;
+          ball.vz = computeRallyLaunchVz(ball.x, shot.vx, -1, ball.speed);
+          ball.lastHitter = 1;
+          ball.ballSide = 1;
+          ball.netCrossed = false;
+          ball.bounceCountAfterHit = 0;
+          ball.bounceCount = 0;
+          ball.currentRallyState = 'rally';
+          const hitCount = Math.round(12 * Math.min(2, ball.speed / 5.0));
+          spawnParticles(ball.x, ball.y, '#3b82f6', hitCount, ball.speed / 5.0);
+          tableTennisAudio.playPaddleHit(ball.speed);
+          rallyCountRef.current++;
+          setRallyCount(rallyCountRef.current);
+        }
+
+        if (ball.inPlay && ball.x < -20) {
+          const bouncedOnTargetSide = ball.currentRallyState === 'serve'
+            ? ball.bounceCountAfterHit >= 2
+            : ball.bounceCountAfterHit >= 1;
+          handleScore(!bouncedOnTargetSide ? (hitter === 0 ? 2 : 1) : 2);
+          break;
+        }
+        if (ball.inPlay && ball.x > LOGICAL_WIDTH + 20) {
+          const bouncedOnTargetSide = ball.currentRallyState === 'serve'
+            ? ball.bounceCountAfterHit >= 2
+            : ball.bounceCountAfterHit >= 1;
+          handleScore(!bouncedOnTargetSide ? (hitter === 0 ? 2 : 1) : 1);
+          break;
         }
       }
-
-      const ballRadius = 6;
-
-      // P1 Paddle Collision (with anti-tunneling margin)
-      if (
-        ball.inPlay && ball.vx < 0 &&
-        ball.x - ballRadius <= 48 &&
-        ball.x + ballRadius >= 10 &&
-        ball.y >= p1.y - ballRadius - 6 &&
-        ball.y <= p1.y + 80 + ballRadius + 6
-      ) {
-        ball.x = 36 + ballRadius;
-        ball.speed = Math.min(ball.speed + 0.80, 15.0);
-        setBallSpeed(ball.speed);
-
-        const hitPos = (ball.y - (p1.y + 40)) / 40;
-        const shot = tableTennisShot(ball.x, ball.y, 1, ball.speed,
-          hitPos * 0.3 + Math.max(-0.06, Math.min(0.06, p1.vy * 0.01)));
-        ball.vx = shot.vx;
-        ball.vy = shot.vy;
-        ball.z = 32;
-        ball.vz = computeRallyLaunchVz(ball.x, shot.vx, 1, ball.speed);
-        ball.lastHitter = 0;
-        ball.ballSide = 0;
-        ball.netCrossed = false;
-        ball.bounceCountAfterHit = 0;
-        ball.bounceCount = 0;
-        ball.currentRallyState = 'rally';
-        const hitCount = Math.round(12 * Math.min(2, ball.speed / 5.0));
-        spawnParticles(ball.x, ball.y, '#f43f5e', hitCount, ball.speed / 5.0);
-        rallyCountRef.current++;
-        setRallyCount(rallyCountRef.current);
-      }
-
-      // P2 Paddle Collision (with anti-tunneling margin)
-      if (
-        ball.inPlay && ball.vx > 0 &&
-        ball.x + ballRadius >= LOGICAL_WIDTH - 48 &&
-        ball.x - ballRadius <= LOGICAL_WIDTH - 10 &&
-        ball.y >= p2.y - ballRadius - 6 &&
-        ball.y <= p2.y + 80 + ballRadius + 6
-      ) {
-        ball.x = LOGICAL_WIDTH - 36 - ballRadius;
-        ball.speed = Math.min(ball.speed + 0.80, 15.0);
-        setBallSpeed(ball.speed);
-
-        const hitPos = (ball.y - (p2.y + 40)) / 40;
-        const shot = tableTennisShot(ball.x, ball.y, -1, ball.speed, hitPos * 0.3);
-        ball.vx = shot.vx;
-        ball.vy = shot.vy;
-        ball.z = 32;
-        ball.vz = computeRallyLaunchVz(ball.x, shot.vx, -1, ball.speed);
-        ball.lastHitter = 1;
-        ball.ballSide = 1;
-        ball.netCrossed = false;
-        ball.bounceCountAfterHit = 0;
-        ball.bounceCount = 0;
-        ball.currentRallyState = 'rally';
-        const hitCount = Math.round(12 * Math.min(2, ball.speed / 5.0));
-        spawnParticles(ball.x, ball.y, '#3b82f6', hitCount, ball.speed / 5.0);
-        rallyCountRef.current++;
-        setRallyCount(rallyCountRef.current);
-      }
-
-      if (ball.inPlay && ball.x < -20) handleScore(2);
-      if (ball.inPlay && ball.x > LOGICAL_WIDTH + 20) handleScore(1);
     }
 
     // Particle decay
@@ -877,6 +974,7 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
       onBack={onBack}
       isFullscreen
       isGameOver={gameState === 'gameover'}
+      readyForMultiplayer={mode !== 'multiplayer' || Boolean(room && matchId)}
       hideFloatingExitOnMobile={true}
       hideFloatingExitOnDesktop={true}
     >
@@ -957,6 +1055,16 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
                 {String(mySeat === 1 ? p1Score : p2Score).padStart(2, '0')}
               </span>
 
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="p-1 sm:p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer"
+                title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+                aria-label={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+              >
+                {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+              </button>
+
               {mode === 'multiplayer' ? (
                 <button
                   type="button"
@@ -968,15 +1076,26 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
                   <span className="hidden sm:inline">Details</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={onBack}
-                  className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white flex items-center gap-1 text-[10px] sm:text-xs font-bold shadow-md transition-all active:scale-95 cursor-pointer ml-0.5 sm:ml-1"
-                  title="Exit Game"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Exit</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={resetGame}
+                    className="p-1 sm:p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-300 hover:text-white flex items-center gap-1 text-[10px] sm:text-xs font-bold transition-all active:scale-95 cursor-pointer"
+                    title="Restart Match"
+                    aria-label="Restart Match"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white flex items-center gap-1 text-[10px] sm:text-xs font-bold shadow-md transition-all active:scale-95 cursor-pointer ml-0.5 sm:ml-1"
+                    title="Exit Game"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Exit</span>
+                  </button>
+                </>
               )}
             </div>
 
@@ -1037,10 +1156,14 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
               onTouchMove={handleTouchMove}
               onTouchEnd={() => {
                 if (gameState === 'serving') {
+                  lastTouchServeAtRef.current = Date.now();
                   handleCanvasClick();
                 }
               }}
-              onClick={handleCanvasClick}
+              onClick={() => {
+                if (Date.now() - lastTouchServeAtRef.current < 350) return;
+                handleCanvasClick();
+              }}
               className="w-full h-full object-contain cursor-crosshair touch-none"
             />
 
@@ -1062,8 +1185,11 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
               currentServer={currentServer}
               rallyCount={rallyCount}
               ballSpeed={ballSpeed}
+              rematchPending={rematchPending}
+              rematchFromOpponent={rematchFromOpponent}
+              onAcceptRematch={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().acceptRematch() : undefined}
               onServe={handleCanvasClick}
-              onReplay={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().rematch() : resetGame}
+              onReplay={mode === 'multiplayer' ? () => void useMultiplayerStore.getState().requestRematch() : resetGame}
               onExit={onBack}
             />
           </div>

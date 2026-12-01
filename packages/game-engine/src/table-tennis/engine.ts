@@ -28,9 +28,6 @@ const PADDLE_WIDTH = 12;
 const PADDLE_HEIGHT = 80;
 const BALL_RADIUS = 6;
 const PADDLE_MARGIN = 20;
-const MAX_PADDLE_SPEED = 8;
-const BALL_SPEED_INCREMENT = 1.05;
-const MAX_BALL_SPEED = 12.6;
 
 type InternalState = TableTennisState & BaseState;
 
@@ -45,8 +42,6 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
     minSpeed: 5.0,
     speedIncreasePerTouch: 0.80,
   };
-
-  private physicsInterval: ReturnType<typeof setInterval> | null = null;
 
   override persistenceOptions() { return { ...super.persistenceOptions(), rules: { ...this.rules } }; }
 
@@ -126,9 +121,10 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
   }
 
   protected initBaseState(): Omit<InternalState, keyof BaseState> {
-    const players: TableTennisPlayer[] = this.players.map((p, idx) => ({
-      seat: idx,
-      name: `Player ${idx + 1}`,
+    const orderedPlayers = [...this.players].sort((a, b) => a.seat - b.seat);
+    const players: TableTennisPlayer[] = orderedPlayers.map((p, idx) => ({
+      seat: typeof p.seat === "number" ? p.seat : idx,
+      name: `Player ${(typeof p.seat === "number" ? p.seat : idx) + 1}`,
       score: 0,
       setsWon: 0,
       paddleY: CANVAS_HEIGHT / 2 - PADDLE_HEIGHT / 2,
@@ -185,7 +181,7 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
         return null;
       }
       default:
-        return null;
+        return "Unknown action";
     }
   }
 
@@ -534,10 +530,22 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
 
     if (ball.x < -BALL_RADIUS * 2) {
       ball.inPlay = false;
+      const bouncedOnTargetSide = ball.currentRallyState === "serve"
+        ? ball.bounceCountAfterHit >= 2
+        : ball.bounceCountAfterHit >= 1;
+      if (!bouncedOnTargetSide) {
+        return this.awardPoint(next, 1 - hitter, "out");
+      }
       return this.awardPoint(next, 1, "miss");
     }
     if (ball.x > CANVAS_WIDTH + BALL_RADIUS * 2) {
       ball.inPlay = false;
+      const bouncedOnTargetSide = ball.currentRallyState === "serve"
+        ? ball.bounceCountAfterHit >= 2
+        : ball.bounceCountAfterHit >= 1;
+      if (!bouncedOnTargetSide) {
+        return this.awardPoint(next, 1 - hitter, "out");
+      }
       return this.awardPoint(next, 0, "miss");
     }
 
@@ -579,6 +587,11 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
         next.endReason = "SCORE_LIMIT_REACHED";
         next.winnerSeats = [winnerSeat];
         next.ball = null;
+        next.canServe = false;
+        next.waitingForServe = false;
+        next.pointStartTime = null;
+        next.matchStartedAtMs = null;
+        next.turnStartedAtMs = null;
         return next;
       }
 
@@ -638,6 +651,11 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
     next.winnerSeats = winnerSeats;
     next.phase = "finished";
     next.ball = null;
+    next.canServe = false;
+    next.waitingForServe = false;
+    next.pointStartTime = null;
+    next.matchStartedAtMs = null;
+    next.turnStartedAtMs = null;
 
     return { ok: true, state: next, events: [{ type: "match-complete", reason: "TIME_EXPIRED", winnerSeats }], finished: true, winnerSeats };
   }

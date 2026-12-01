@@ -66,7 +66,11 @@ export default class TableTennisMultiplayerDriver {
         this.pendingPaddleMove = null;
         void state.requestFullStateSync?.().catch(() => undefined);
       }
-      if (state.renderKey !== prev.renderKey || state.winner !== prev.winner) {
+      if (
+        state.renderKey !== prev.renderKey ||
+        state.gameState !== prev.gameState ||
+        state.winner !== prev.winner
+      ) {
         this.applyState(state.gameState as unknown as TableTennisRemoteState | null, state.lastEvents, state.winner);
       }
     });
@@ -129,6 +133,11 @@ export default class TableTennisMultiplayerDriver {
     return this.lastState;
   }
   
+  private findPlayer(state: TableTennisRemoteState | null, seat: number) {
+    if (!state?.players) return undefined;
+    return state.players.find((p) => p.seat === seat) ?? state.players[seat];
+  }
+
   public applyState(
     state: TableTennisRemoteState | null,
     events: { type: string }[] | undefined = [],
@@ -139,7 +148,9 @@ export default class TableTennisMultiplayerDriver {
     const s = state as TableTennisRemoteState;
     this.lastState = s;
     const restoreInput = this.restoreInput;
-    if (restoreInput) this.lastSentY = this.mySeat == null ? -999 : s.players[this.mySeat]?.paddleY ?? -999;
+    if (restoreInput) {
+      this.lastSentY = this.mySeat == null ? -999 : this.findPlayer(s, this.mySeat)?.paddleY ?? -999;
+    }
     this.restoreInput = false;
     this.awaitingReconnect = false;
     if (s.phase !== "serve" || s.ball?.inPlay || s.finished) this.pendingServe = false;
@@ -243,13 +254,13 @@ export default class TableTennisMultiplayerDriver {
   
   getMyPaddleY(): number {
     if (this.mySeat == null || !this.lastState) return 160;
-    return this.lastState.players[this.mySeat]?.paddleY ?? 160;
+    return this.findPlayer(this.lastState, this.mySeat)?.paddleY ?? 160;
   }
   
   getOpponentPaddleY(): number {
     if (this.mySeat == null || !this.lastState) return 160;
     const opponentSeat = 1 - this.mySeat;
-    return this.lastState.players[opponentSeat]?.paddleY ?? 160;
+    return this.findPlayer(this.lastState, opponentSeat)?.paddleY ?? 160;
   }
   
   getBall(): TableTennisBall | null {
@@ -259,16 +270,16 @@ export default class TableTennisMultiplayerDriver {
   getScores(): { player1: number; player2: number } {
     if (!this.lastState) return { player1: 0, player2: 0 };
     return {
-      player1: this.lastState.players[0]?.score ?? 0,
-      player2: this.lastState.players[1]?.score ?? 0,
+      player1: this.findPlayer(this.lastState, 0)?.score ?? 0,
+      player2: this.findPlayer(this.lastState, 1)?.score ?? 0,
     };
   }
   
   getSets(): { player1: number; player2: number } {
     if (!this.lastState) return { player1: 0, player2: 0 };
     return {
-      player1: this.lastState.players[0]?.setsWon ?? 0,
-      player2: this.lastState.players[1]?.setsWon ?? 0,
+      player1: this.findPlayer(this.lastState, 0)?.setsWon ?? 0,
+      player2: this.findPlayer(this.lastState, 1)?.setsWon ?? 0,
     };
   }
   

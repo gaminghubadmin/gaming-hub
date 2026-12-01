@@ -510,12 +510,29 @@ export class TableTennisValidator implements GameValidator {
 
     if (action.type === "paddle-move" || action.type === "paddle") {
       const y = action.y as number;
-      if (y !== undefined && (y < 0 || y > 1 || isNaN(y))) {
-        return {
-          valid: false,
-          reason: "Paddle position out of bounds (0-1)",
-          penalty: "physics_manipulation",
-        };
+      if (y !== undefined) {
+        if (typeof y !== "number" || !Number.isFinite(y)) {
+          return {
+            valid: false,
+            reason: "Paddle position is not finite",
+            penalty: "physics_manipulation",
+          };
+        }
+        const hasPixelSpace =
+          typeof tableTennisState?.canvasHeight === "number" ||
+          Array.isArray(tableTennisState?.players) ||
+          tableTennisState?.paddles !== undefined;
+        const maxPaddleY = hasPixelSpace
+          ? (typeof tableTennisState?.canvasHeight === "number" ? tableTennisState.canvasHeight : 400) -
+            (typeof tableTennisState?.paddleHeight === "number" ? tableTennisState.paddleHeight : 80)
+          : 1;
+        if (y < 0 || y > maxPaddleY) {
+          return {
+            valid: false,
+            reason: `Paddle position out of bounds (0-${maxPaddleY})`,
+            penalty: "physics_manipulation",
+          };
+        }
       }
     }
 
@@ -539,12 +556,24 @@ export class TableTennisValidator implements GameValidator {
     }
 
     if (action.type === "serve") {
-      if (tableTennisState.lastServer === playerId) {
+      if (tableTennisState.waitingForServe === false || tableTennisState.ball?.inPlay) {
         return {
           valid: false,
-          reason: "Cannot serve twice in a row",
+          reason: "Ball already in play",
           penalty: "invalid_serve",
         };
+      }
+      if (typeof tableTennisState.servingSeat === "number" && Array.isArray(tableTennisState.players)) {
+        const actingPlayer = tableTennisState.players.find(
+          (p: any) => p?.userId === playerId || p?.id === playerId,
+        );
+        if (actingPlayer && actingPlayer.seat !== tableTennisState.servingSeat) {
+          return {
+            valid: false,
+            reason: "Not your serve",
+            penalty: "invalid_serve",
+          };
+        }
       }
     }
 

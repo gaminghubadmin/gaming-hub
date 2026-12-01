@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { TableTennisEngine } from "../src/table-tennis/engine";
 import { tableTennisShot } from "../src/table-tennis/shots";
+import { TableTennisValidator } from "../src/validators";
+import { TableTennisResultAdapter } from "../src/adapters/TableTennisResultAdapter";
 
 describe('Table Tennis return angles', () => {
   it('keeps edge and centered shots from becoming a flat repeating lane', () => {
@@ -267,7 +269,17 @@ describe('Table Tennis synchronization regressions', () => {
       engine.apply({ type: 'ready' }, 0);
       engine.apply({ type: 'ready' }, 1);
       engine.apply({ type: 'serve', angle: 0 }, engine.state.servingSeat);
-      (engine as any).updateState({ ...engine.state, ball: { ...engine.state.ball, x: 620, vx: 5 } });
+      (engine as any).updateState({
+        ...engine.state,
+        ball: {
+          ...engine.state.ball,
+          x: 620,
+          vx: 5,
+          lastHitter: 0,
+          currentRallyState: 'rally',
+          bounceCountAfterHit: 1,
+        },
+      });
       const result = engine.tick();
       expect(result.events).toContainEqual({ type: 'point-scored', winnerSeat: 0, reason: 'miss' });
       expect(result.state.ball).toBeNull();
@@ -933,6 +945,103 @@ describe('Table Tennis 3D Trajectory, Bounce Logic & Rules Regression', () => {
     expect(netCleared).toBe(true); // Cleared the net
     expect(secondBounceX).toBeGreaterThan(300); // 2nd bounce on receiver's half
     expect(secondBounceX).toBeLessThan(560);
+  });
+});
+
+describe('Table Tennis audit regression fixes', () => {
+  it('awards point to receiver with reason out when ball flies long past baseline without bouncing', () => {
+    const engine = new TableTennisEngine([{ userId: 'p1', seat: 0 }, { userId: 'p2', seat: 1 }]);
+    engine.apply({ type: 'ready' }, 0);
+    engine.apply({ type: 'ready' }, 1);
+
+    const longShotState = {
+      ...engine.state,
+      phase: 'rally' as const,
+      ball: {
+        x: 608,
+        y: 200,
+        z: 40,
+        vx: 10,
+        vy: 0,
+        vz: 0,
+        speed: 10,
+        touchCount: 1,
+        served: false,
+        servedBySeat: 0,
+        lastHitSeat: 0,
+        bounceCount: 0,
+        inPlay: true,
+        spin: 0,
+        lastHitter: 0,
+        ballSide: 1 as const,
+        netCrossed: true,
+        bounceCountAfterHit: 0,
+        currentRallyState: 'rally' as const,
+      },
+    };
+
+    const next = engine.simulatePhysics(longShotState);
+    expect(next.lastPointWinner).toBe(1);
+    expect(next.lastPointReason).toBe('out');
+    expect(next.players[1].score).toBe(1);
+    expect(next.players[0].score).toBe(0);
+  });
+
+  it('rejects unknown actions in validateGameAction', () => {
+    const engine = new TableTennisEngine([{ userId: 'p1', seat: 0 }, { userId: 'p2', seat: 1 }]);
+    const res = engine.apply({ type: 'unknown-action' } as any, 0);
+    expect(res.ok).toBe(false);
+  });
+
+  it('TableTennisValidator accepts pixel paddle coordinates (0..320) for real match state and rejects out-of-range', () => {
+    const validator = new TableTennisValidator();
+    const realState = {
+      players: [{ userId: 'p1', seat: 0 }, { userId: 'p2', seat: 1 }],
+      servingSeat: 0,
+      waitingForServe: true,
+    } as any;
+
+    expect(validator.validateAction(realState, { type: 'paddle-move', y: 160 }, 'p1', Date.now()).valid).toBe(true);
+    expect(validator.validateAction(realState, { type: 'paddle-move', y: 320 }, 'p1', Date.now()).valid).toBe(true);
+    expect(validator.validateAction(realState, { type: 'paddle-move', y: 350 }, 'p1', Date.now()).valid).toBe(false);
+    expect(validator.validateAction(realState, { type: 'paddle-move', y: -5 }, 'p1', Date.now()).valid).toBe(false);
+
+    // Consecutive serve by same player (2-serves-per-turn) is valid when they are the servingSeat
+    expect(validator.validateAction({ ...realState, lastServer: 'p1' }, { type: 'serve', angle: 0 }, 'p1', Date.now()).valid).toBe(true);
+    // Serving out of turn is rejected
+    expect(validator.validateAction(realState, { type: 'serve', angle: 0 }, 'p2', Date.now()).valid).toBe(false);
+  });
+
+  it('TableTennisResultAdapter uses setsWon for timeout tie-breaking and validates loser', () => {
+    const adapter = new TableTennisResultAdapter();
+    const participants = [
+      { userId: 'u1', seat: 0 },
+      { userId: 'u2', seat: 1 },
+    ];
+    const state = {
+      players: [
+        { seat: 1, setsWon: 1, score: 1 },
+        { seat: 0, setsWon: 0, score: 4 },
+      ],
+    } as any;
+
+    // Seat lookup works even when players array is reversed
+    expect(adapter.getCurrentScore(state, 0)).toBe(4);
+    expect(adapter.getCurrentScore(state, 1)).toBe(1);
+
+    // Timeout winner is seat 1 (1 set won > 0 sets won, despite lower current set score)
+    const timeoutRes = adapter.calculateTimeLimitResult(state, participants);
+    expect(timeoutRes.isDraw).toBe(false);
+    expect(timeoutRes.winnerSeats).toEqual([1]);
+    expect(timeoutRes.winnerIds).toEqual(['u2']);
+    expect(timeoutRes.loserId).toBe('u1');
+
+    // validateFinalResult rejects invalid loser
+    const badLoser = adapter.validateFinalResult(state, participants, {
+      winner: 'u2',
+      loser: 'ghost',
+    } as any);
+    expect(badLoser.valid).toBe(false);
   });
 });
 
