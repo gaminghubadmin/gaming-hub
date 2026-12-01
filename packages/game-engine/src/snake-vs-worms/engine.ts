@@ -140,9 +140,6 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
     const result = super.applyBaseAction(action, seat, state);
     if (!result?.ok) return result;
     result.state.stateVersion++;
-    if (action.type === "resume" && state.pausedAtMs != null && state.matchStartedAtMs != null) {
-      result.state.matchStartedAtMs = state.matchStartedAtMs + Math.max(0, this.now() - state.pausedAtMs);
-    }
     if (action.type === "pause" || result.finished) result.state.players.forEach(p => { p.isBoosting = false; });
     if (result.finished) {
       result.state.gameStatus = "finished";

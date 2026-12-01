@@ -233,8 +233,16 @@ export async function referralsRoutes(app: FastifyInstance) {
     const admin = await requirePermission(request, "admin:settings:edit", prisma);
     const { AffiliateService } = await import("../services/affiliateService");
     const body = (request.body as any) ?? {};
-    const limit = body.limit ? Number(body.limit) : 100;
-    const since = body.since ? new Date(body.since) : undefined;
+    const parsedLimit = body.limit !== undefined ? Number(body.limit) : 100;
+    const limit = Number.isFinite(parsedLimit) ? Math.min(1000, Math.max(1, Math.floor(parsedLimit))) : 100;
+    let since: Date | undefined;
+    if (body.since !== undefined && body.since !== null && body.since !== "") {
+      const parsedSince = new Date(body.since);
+      if (Number.isNaN(parsedSince.getTime())) {
+        throw new AppError("VALIDATION_ERROR", "Invalid 'since' date", 400);
+      }
+      since = parsedSince;
+    }
     const dryRun = body.dryRun !== false; // defaults to safe preview
     const result = await AffiliateService.reconcileCommissions({ limit, since, dryRun });
 
@@ -271,8 +279,8 @@ export async function referralsRoutes(app: FastifyInstance) {
       AffiliateService.listRiskEvents({
         severity: queryString(q.severity),
         status: queryString(q.status),
-        page: q.page ? Number(q.page) : 1,
-        pageSize: q.pageSize ? Number(q.pageSize) : 20,
+        page: Math.max(1, Number.isFinite(Number(q.page)) ? Math.floor(Number(q.page)) : 1),
+        pageSize: Math.min(100, Math.max(1, Number.isFinite(Number(q.pageSize)) ? Math.floor(Number(q.pageSize)) : 20)),
       }),
       Promise.resolve(AffiliateService.checkAffiliateAlertConditions()),
     ]);

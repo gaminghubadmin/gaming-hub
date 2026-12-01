@@ -99,8 +99,11 @@ export class SharedMatchmaking {
       try {
         await this.coordinator.route({ event: 'room:start', roomId: id, playerId: first.userId, socketId: first.socketId!, user: first.user, payload: { roomId: id } });
       } catch (error) {
-        // Expire the queue rows on terminal start failure so recover() doesn't spam retries every 2s.
+        // Expire the queue rows and release players from the orphaned waiting room so they can re-queue cleanly.
         await prisma.matchmakingQueue.updateMany({ where: { matchId: id, status: 'MATCHED' }, data: { status: 'CANCELLED', expiresAt: new Date() } }).catch(() => undefined);
+        for (const player of group) {
+          await this.coordinator.route({ event: 'room:leave', roomId: id, playerId: player.userId, socketId: player.socketId!, user: player.user, payload: { roomId: id } }).catch(() => undefined);
+        }
         throw error;
       }
     }

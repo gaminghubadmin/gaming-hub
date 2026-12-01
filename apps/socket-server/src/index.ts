@@ -366,11 +366,12 @@ async function main(): Promise<void> {
               reconnectGracePeriodMs: framework.config.reconnectGracePeriodMs,
               afkTimeoutMs: framework.config.afkTimeoutMs,
               allowRematch: false,
+              pendingMatchId: matchId,
               ...settings,
             },
           };
 
-          // Create room runtime
+          // Create room runtime (matchManager.startMatch will activate engine, physics loops, and timers)
           const roomRuntime = {
             id: roomId,
             code,
@@ -383,19 +384,8 @@ async function main(): Promise<void> {
             createdAt: now,
             expiresAt: now + framework.config.roomExpirationMs,
             locked: false,
-            match: {
-              matchId,
-              engine,
-              turnNumber: 0,
-              startedAt: now,
-              pausedAt: null,
-              pausedBy: null,
-              finishedAt: null,
-              winnerIds: [],
-              winnerSeats: [],
-              stateSnapshots: [{ turnNumber: 0, timestamp: now, state: engine.serialize() }],
-              actionHistory: [],
-            },
+            pendingMatchId: matchId,
+            match: null,
             rematch: null,
             chatHistory: [],
             eventLog: [],
@@ -432,7 +422,7 @@ async function main(): Promise<void> {
             players: users.map((u) => u.userId),
           });
 
-          // Emit match found event and start the match so the room transitions to playing
+          // Emit match found event and start match via MatchManager so physics loops, clocks, and AFK timers run
           framework.syncManager.broadcastToRoom(roomRuntime, "game:match-found", {
             matchId,
             roomId,
@@ -445,9 +435,7 @@ async function main(): Promise<void> {
             })),
             status: "ready",
           });
-          roomRuntime.status = "playing";
-          await framework.syncManager.broadcastRoomUpdate(roomRuntime);
-          await framework.syncManager.broadcastGameState(roomRuntime, []);
+          await framework.matchManager.startMatch({ roomId, startedBy: users[0].userId });
 
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, roomId, matchId }));
@@ -1002,12 +990,14 @@ async function main(): Promise<void> {
           throw new AppError("VALIDATION_ERROR", "Invalid matchmaking request");
         }
 
+        await assertFeatureEnabled("games.enabled", "Games");
         await assertFeatureEnabled("games.matchmaking", "Matchmaking");
         if (parsed.data.stake > 0) {
           await assertFeatureEnabled("games.realMoney", "Real-money play");
         } else {
           await assertFeatureEnabled("games.practice", "Practice mode");
         }
+        await assertGameEnabled(parsed.data.gameId, parsed.data.stake);
 
         const mode = parsed.data.gameMode || (parsed.data.gameId.includes("ranked") ? "ranked" : "casual");
         const result = await framework.matchmakingManager.joinQueue({
@@ -1045,12 +1035,14 @@ async function main(): Promise<void> {
           throw new AppError("VALIDATION_ERROR", "Invalid matchmaking request");
         }
 
+        await assertFeatureEnabled("games.enabled", "Games");
         await assertFeatureEnabled("games.matchmaking", "Matchmaking");
         if (parsed.data.stake > 0) {
           await assertFeatureEnabled("games.realMoney", "Real-money play");
         } else {
           await assertFeatureEnabled("games.practice", "Practice mode");
         }
+        await assertGameEnabled(parsed.data.gameId, parsed.data.stake);
         const mode = parsed.data.gameMode || "casual";
         const result = await framework.matchmakingManager.joinQueue({
           playerId: user.userId,

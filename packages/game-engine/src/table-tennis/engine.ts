@@ -103,10 +103,6 @@ export class TableTennisEngine extends MultiplayerGameEngine<InternalState, Tabl
 
   protected override applyBaseAction(action: PlayerAction, seat: number, state: InternalState) {
     const result = super.applyBaseAction(action, seat, state);
-    if (result?.ok && action.type === "resume" && state.pausedAtMs !== null
-      && state.matchStartedAtMs !== null) {
-      result.state.matchStartedAtMs = state.matchStartedAtMs + Math.max(0, this.now() - state.pausedAtMs);
-    }
     if (result?.ok && result.finished) {
       result.state.phase = "finished";
       result.state.ball = null;

@@ -1,14 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError } from "@gaming-hub/shared";
-import { authenticate, requireMfa } from "../plugins/authenticate";
+import { authenticate, optionalAuthenticate, requireMfa } from "../plugins/authenticate";
 import { requireUser, parseSchema, routeParams } from "../lib/http";
 import { SeasonService } from "../services/seasonService";
+
+const VALID_SEASON_STATUSES = ["UPCOMING", "ACTIVE", "ENDED"] as const;
 
 const createSeasonSchema = z.object({
   title: z.string().min(2).max(100),
   description: z.string().min(5).max(1000),
-  status: z.enum(["DRAFT", "SCHEDULED", "ACTIVE"]).optional(),
+  status: z.enum(VALID_SEASON_STATUSES).optional(),
   startAt: z.string().datetime(),
   endAt: z.string().datetime(),
   bannerUrl: z.string().url().nullable().optional(),
@@ -76,14 +78,20 @@ export async function seasonsRoutes(app: FastifyInstance) {
    */
   app.get("/api/seasons", async (request) => {
     const query = request.query as { status?: string };
-    const statusFilter = query.status as any;
+    let statusFilter: (typeof VALID_SEASON_STATUSES)[number] | undefined;
+    if (query.status !== undefined && query.status !== "") {
+      if (!(VALID_SEASON_STATUSES as readonly string[]).includes(query.status)) {
+        throw new AppError("VALIDATION_ERROR", "Invalid season status filter", 400);
+      }
+      statusFilter = query.status as (typeof VALID_SEASON_STATUSES)[number];
+    }
     return SeasonService.listSeasons(statusFilter);
   });
 
   /**
    * Public / Authenticated: Get single season details and standing.
    */
-  app.get("/api/seasons/:id", async (request) => {
+  app.get("/api/seasons/:id", { preHandler: optionalAuthenticate }, async (request) => {
     const { id } = routeParams(request);
     const user = (request as any).user;
     return SeasonService.getSeason(id, user?.id);
@@ -92,7 +100,7 @@ export async function seasonsRoutes(app: FastifyInstance) {
   /**
    * Public / Authenticated: Get seasonal leaderboard.
    */
-  app.get("/api/seasons/:id/leaderboard", async (request) => {
+  app.get("/api/seasons/:id/leaderboard", { preHandler: optionalAuthenticate }, async (request) => {
     const { id } = routeParams(request);
     const query = request.query as { page?: string; pageSize?: string };
     const page = Math.max(1, parseInt(query.page || "1", 10) || 1);

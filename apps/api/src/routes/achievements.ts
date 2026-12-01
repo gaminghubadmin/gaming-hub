@@ -50,7 +50,13 @@ export async function achievementsRoutes(app: FastifyInstance) {
    * Get another player's public achievements.
    */
   app.get("/api/users/:id/achievements", { preHandler: authenticate }, async (request) => {
+    const viewer = requireUser(request);
     const { id } = routeParams(request);
+    const { getProfileAccess } = await import("../services/privacyService");
+    const access = await getProfileAccess(id, viewer.id, viewer.role === "ADMIN");
+    if (!access.allowed) {
+      throw new AppError("FORBIDDEN", "This player's achievements are private", 403);
+    }
     return AchievementService.getPlayerAchievements(id);
   });
 

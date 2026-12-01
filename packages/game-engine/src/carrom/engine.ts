@@ -35,6 +35,21 @@ export class CarromEngine extends MultiplayerGameEngine<CarromState, CarromActio
     if (this.state.turnExpiresAt != null) this.state.turnExpiresAt += elapsed;
   }
 
+  protected override applyBaseAction(
+    action: import("../base/MultiplayerGameEngine").PlayerAction,
+    seat: number,
+    state: CarromState,
+  ) {
+    const result = super.applyBaseAction(action, seat, state);
+    if (result?.ok && action.type === "resume") {
+      const now = this.now();
+      const turnDurationMs = this.turnTimerConfig?.turnDurationMs ?? 30_000;
+      result.state.turnStartedAt = now;
+      result.state.turnExpiresAt = now + turnDurationMs;
+    }
+    return result;
+  }
+
   override serialize(): import("@gaming-hub/shared").JsonObject {
     return { ...super.serialize(), serverTimestamp: this.now() };
   }

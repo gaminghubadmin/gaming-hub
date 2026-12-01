@@ -138,7 +138,13 @@ export async function matchesRoutes(app: FastifyInstance) {
    * Returns global player statistics and game-specific metrics across all 10 games
    */
   app.get("/api/players/:userId/statistics", { preHandler: authenticate }, async (request) => {
+    const viewer = requireUser(request);
     const { userId } = routeParams(request);
+    const { getProfileAccess } = await import("../services/privacyService");
+    const access = await getProfileAccess(userId, viewer.id, viewer.role === "ADMIN");
+    if (!access.allowed || !access.showStats) {
+      throw new AppError("FORBIDDEN", "This player's statistics are private", 403);
+    }
     const { GameHistoryService } = await import("../services/gameHistoryService");
     return GameHistoryService.getPlayerStatistics(userId);
   });

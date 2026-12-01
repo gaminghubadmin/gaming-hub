@@ -111,6 +111,24 @@ export class FruitNinjaEngine extends MultiplayerGameEngine<FruitNinjaState, Fru
     }
   }
 
+  override resumeClocks(): void {
+    const pausedAt = this.state.pausedAtMs;
+    if (!this.state.paused || pausedAt == null) return;
+    const now = this.now();
+    const elapsed = Math.max(0, now - pausedAt);
+    super.resumeClocks();
+    this.state.serverTimeMs = now;
+    if (this.state.countdownEndsAtMs != null) this.state.countdownEndsAtMs += elapsed;
+    if (this.state.lastWaveAtMs != null) this.state.lastWaveAtMs += elapsed;
+    for (const tg of this.state.targets) {
+      tg.spawnTime += elapsed;
+      tg.expiresAt += elapsed;
+    }
+    for (const q of this.state.spawnQueue) {
+      q.spawnTime += elapsed;
+    }
+  }
+
   /**
    * Deadline accounts for the countdown phase so MatchManager's clock check
    * never ends the match 3 seconds early while the HUD still has time left.

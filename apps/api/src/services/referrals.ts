@@ -448,6 +448,8 @@ export class ReferralService {
         status: "REVERSED",
         reversedAt: new Date(),
         reversalReason: reason,
+        affiliateBlockedAt: new Date(),
+        affiliateBlockedReason: `Referral reversed: ${reason}`,
       },
     });
 

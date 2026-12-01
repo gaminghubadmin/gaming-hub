@@ -233,7 +233,26 @@ export function MultiplayerMatchControls() {
         );
       })()}
 
-      {playing && canAct && !baseEngine && (
+      {playing && canAct && !baseEngine && room.gameId === "snooker" && (
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => void run({ type: "resign" })}
+            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold transition-colors"
+            title="Resign the match"
+          >
+            <Flag className="w-3.5 h-3.5" /> Resign
+          </button>
+          <button
+            onClick={() => void run({ type: "concede" })}
+            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold transition-colors"
+            title="Concede the current frame"
+          >
+            <Handshake className="w-3.5 h-3.5" /> Concede frame
+          </button>
+        </div>
+      )}
+
+      {playing && canAct && !baseEngine && room.gameId !== "snooker" && (
         <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-[10px] text-slate-500">
           In-match controls are provided by this game
         </div>

@@ -424,14 +424,19 @@ export abstract class MultiplayerGameEngine<
 
       case "resume": {
         const next = this.cloneState(state);
+        const pausedDuration = state.pausedAtMs !== null ? Math.max(0, now - state.pausedAtMs) : 0;
         next.paused = false;
         next.pausedAtMs = null;
         next.pausedBy = null;
         if (this.turnTimerConfig) {
           next.turnStartedAtMs = now;
         }
-        if (this.matchTimerConfig && next.matchStartedAtMs === null) {
-          next.matchStartedAtMs = now;
+        if (this.matchTimerConfig) {
+          if (next.matchStartedAtMs === null) {
+            next.matchStartedAtMs = now;
+          } else if (pausedDuration > 0) {
+            next.matchStartedAtMs += pausedDuration;
+          }
         }
         return {
           ok: true,

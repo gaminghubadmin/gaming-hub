@@ -11,7 +11,8 @@ import {
   LEADERBOARD_SCOPES,
   type LeaderboardScope,
 } from "@gaming-hub/shared";
-import { authenticate } from "../plugins/authenticate";
+import { authenticate, requireMfa } from "../plugins/authenticate";
+import { getProfileAccess } from "../services/privacyService";
 import { requireUser, parseSchema, routeParams, queryParams, queryString } from "../lib/http";
 import { LeaderboardService } from "../services/leaderboardService";
 import { isFeatureEnabled } from "../services/featureFlags";
@@ -162,7 +163,12 @@ export async function leaderboardRoutes(app: FastifyInstance) {
    * Dedicated user ranking summary across all game disciplines and global board.
    */
   app.get("/api/leaderboard/user/:userId/rank", { preHandler: authenticate }, async (request) => {
+    const viewer = requireUser(request);
     const { userId } = routeParams(request);
+    const access = await getProfileAccess(userId, viewer.id, viewer.role === "ADMIN");
+    if (!access.allowed || !access.showStats) {
+      throw new AppError("FORBIDDEN", "This player's ranking summary is private", 403);
+    }
     return LeaderboardService.getUserRankSummary(userId);
   });
 
@@ -170,7 +176,7 @@ export async function leaderboardRoutes(app: FastifyInstance) {
    * Admin-authoritative result correction endpoint.
    * Modifies the match result and safely updates rankings with an audit trail.
    */
-  app.post("/api/leaderboard/match-correction", { preHandler: authenticate }, async (request) => {
+  app.post("/api/leaderboard/match-correction", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     if (user.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Only administrators can correct match results", 403);

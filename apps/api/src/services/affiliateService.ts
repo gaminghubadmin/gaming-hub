@@ -154,12 +154,12 @@ export class AffiliateService {
       return null;
     }
 
-    if (referral.affiliateBlockedAt) {
+    if (referral.affiliateBlockedAt || referral.status === "REVERSED") {
       logAffiliateMetric("affiliate_commission_skipped", {
-        reason: "referral_blocked",
+        reason: referral.status === "REVERSED" ? "referral_reversed" : "referral_blocked",
         referralId: referral.id,
         referredUserId,
-        blockedReason: referral.affiliateBlockedReason,
+        blockedReason: referral.affiliateBlockedReason ?? referral.reversalReason,
       });
       return null;
     }
@@ -188,10 +188,19 @@ export class AffiliateService {
       }
     }
 
-    // In CONTINUOUS mode, if affiliateOnFirstDeposit is explicitly disabled, check first deposit
+    // In CONTINUOUS mode, if affiliateOnFirstDeposit is explicitly disabled, skip only the user's first deposit
     if (affiliateMode === "CONTINUOUS" && settings.affiliateOnFirstDeposit === false) {
-      const isFirst = referral.firstCommissionAt === null;
-      if (isFirst) {
+      const priorDepositCount = await prisma.transaction.count({
+        where: {
+          userId: referredUserId,
+          type: "CREDIT",
+          walletType: "MAIN",
+          referenceType: { in: ["COUPON", "DEPOSIT"] },
+          id: { not: deposit.id },
+          createdAt: { lt: deposit.createdAt },
+        },
+      });
+      if (priorDepositCount === 0) {
         logAffiliateMetric("affiliate_commission_skipped", { reason: "first_deposit_excluded_by_config", referralId: referral.id });
         return null;
       }

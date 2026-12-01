@@ -22,11 +22,14 @@ export function ProtectedRoute() {
   const { me, loading: meLoading } = useMe();
 
   if (isLoading || (session && meLoading && !me)) return <FullPageLoader />;
-  if (!session || isPasswordRecovery) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+  if (isPasswordRecovery) {
+    return <Navigate to="/reset-password" state={{ from: location }} replace />;
   }
   if (isMfaRequired) {
     return <Navigate to="/2fa" state={{ from: location }} replace />;
+  }
+  if (!session) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
   return <Outlet />;
 }
