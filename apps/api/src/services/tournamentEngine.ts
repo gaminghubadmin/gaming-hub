@@ -325,29 +325,37 @@ export async function processAllByeSlots(tournamentId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function createTournamentMatch(roundId: string): Promise<string> {
-  const slot = await prisma.tournamentRound.findUnique({
-    where: { id: roundId },
-    include: { tournament: true },
-  });
-  if (!slot) throw new AppError("NOT_FOUND", "Tournament round slot not found", 404);
-  if (!slot.playerAId || !slot.playerBId) {
-    throw new AppError("INVALID_ACTION", "Slot is not ready for a match", 400);
-  }
-  if (slot.matchId) {
-    // Already created — idempotent
-    return slot.matchId;
-  }
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string; matchId: string | null; playerAId: string | null; playerBId: string | null; tournamentId: string }>>`
+      SELECT "id", "matchId", "playerAId", "playerBId", "tournamentId"
+      FROM "TournamentRound"
+      WHERE "id" = ${roundId}
+      FOR UPDATE
+    `;
+    const slot = locked[0];
+    if (!slot) throw new AppError("NOT_FOUND", "Tournament round slot not found", 404);
+    if (slot.matchId) {
+      return slot.matchId;
+    }
+    if (!slot.playerAId || !slot.playerBId) {
+      throw new AppError("INVALID_ACTION", "Slot is not ready for a match", 400);
+    }
 
-  const match = await prisma.$transaction(async (tx) => {
+    const tournament = await tx.tournament.findUnique({
+      where: { id: slot.tournamentId },
+      select: { gameId: true },
+    });
+    if (!tournament) throw new AppError("NOT_FOUND", "Tournament not found", 404);
+
     const m = await tx.match.create({
       data: {
-        gameId: slot.tournament.gameId,
+        gameId: tournament.gameId,
         status: "CREATED",
         stake: 0, // Tournament matches have 0 stake — prize handled separately
         players: {
           create: [
-            { userId: slot.playerAId!, seat: 0 },
-            { userId: slot.playerBId!, seat: 1 },
+            { userId: slot.playerAId, seat: 0 },
+            { userId: slot.playerBId, seat: 1 },
           ],
         },
       },
@@ -358,10 +366,8 @@ export async function createTournamentMatch(roundId: string): Promise<string> {
       data: { matchId: m.id, status: "IN_PROGRESS" },
     });
 
-    return m;
+    return m.id;
   });
-
-  return match.id;
 }
 
 // ---------------------------------------------------------------------------
@@ -613,33 +619,43 @@ export async function advanceToNextSlot(
   });
   if (!completedSlot?.nextSlotId) return;
 
-  const nextSlot = await prisma.tournamentRound.findUnique({
-    where: { id: completedSlot.nextSlotId },
-  });
-  if (!nextSlot) return;
+  const nextSlotId = completedSlot.nextSlotId;
+  const becameReady = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string; playerAId: string | null; playerBId: string | null }>>`
+      SELECT "id", "playerAId", "playerBId"
+      FROM "TournamentRound"
+      WHERE "id" = ${nextSlotId}
+      FOR UPDATE
+    `;
+    const nextSlot = locked[0];
+    if (!nextSlot) return false;
 
-  // Determine which seat to fill (A or B)
-  // Even matchNumber feeds into playerA slot; odd into playerB
-  const fillA = nextSlot.playerAId === null;
-  const fillB = !fillA && nextSlot.playerBId === null;
+    if (nextSlot.playerAId === winnerId || nextSlot.playerBId === winnerId) {
+      return nextSlot.playerAId !== null && nextSlot.playerBId !== null;
+    }
 
-  if (!fillA && !fillB) return; // Both already filled
+    const fillA = nextSlot.playerAId === null;
+    const fillB = !fillA && nextSlot.playerBId === null;
+    if (!fillA && !fillB) return false;
 
-  const newStatus =
-    (fillA && nextSlot.playerBId !== null) || (fillB && nextSlot.playerAId !== null)
-      ? "READY"
-      : "PENDING";
+    const newStatus =
+      (fillA && nextSlot.playerBId !== null) || (fillB && nextSlot.playerAId !== null)
+        ? "READY"
+        : "PENDING";
 
-  await prisma.tournamentRound.update({
-    where: { id: nextSlot.id },
-    data: {
-      ...(fillA ? { playerAId: winnerId } : { playerBId: winnerId }),
-      status: newStatus,
-    },
+    await tx.tournamentRound.update({
+      where: { id: nextSlot.id },
+      data: {
+        ...(fillA ? { playerAId: winnerId } : { playerBId: winnerId }),
+        status: newStatus,
+      },
+    });
+
+    return newStatus === "READY";
   });
 
   // If the next slot is now READY, create the match immediately
-  if (newStatus === "READY") {
+  if (becameReady) {
     await TournamentMatchService.advanceAndCreateNextMatch(tournamentId, winnerId, completedRoundId);
   }
 }

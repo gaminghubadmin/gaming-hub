@@ -1056,8 +1056,7 @@ export class MatchManager {
         }
       }
     };
-    if (this.framework.config.executeRoomTask || ["table-tennis", "snooker", "snake-vs-worms"].includes(room.config.gameId)) await this.framework.gameStateManager.enqueue(room.id, expire, true);
-    else await expire();
+    await this.framework.gameStateManager.enqueue(room.id, expire, true);
   }
 
   /**

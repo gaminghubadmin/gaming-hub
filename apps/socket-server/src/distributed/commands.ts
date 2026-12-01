@@ -14,7 +14,7 @@ import { leaveQueueForRoom } from './queueAdmission';
 export function remoteSocket(framework: MultiplayerFramework, command: RoutedCommand): Socket {
   const socketId = command.socketId;
   return {
-    id: socketId, connected: true, data: { user: command.user, userId: command.playerId },
+    id: socketId, connected: true, __isRemoteProxy: true, data: { user: command.user, userId: command.playerId },
     join: async (name: string) => { await framework.io.in(socketId).socketsJoin(name); },
     leave: async (name: string) => { await framework.io.in(socketId).socketsLeave(name); },
     emit: (event: string, ...args: unknown[]) => { framework.io.to(socketId).emit(event, ...args); },
@@ -29,6 +29,19 @@ export const DISTRIBUTED_ROOM_EVENTS = new Set([
 export function createCommandDispatcher(framework: MultiplayerFramework, coordinator: DistributedRoomCoordinator,
   assertFeatureEnabled: (flag: string, label: string) => Promise<void>) {
   const previewHandlers = new WeakMap<RoomRuntime, Map<string, (payload: unknown) => void>>();
+  const chatRateWindows = new Map<string, number[]>();
+  const assertDistributedChatRate = (playerId: string, event: string) => {
+    const key = `${playerId}:${event}`;
+    const now = Date.now();
+    const limit = event === 'chat:message' ? 10 : event === 'chat:emoji' ? 15 : 20;
+    const recent = (chatRateWindows.get(key) ?? []).filter((ts) => now - ts < 10_000);
+    if (recent.length >= limit) {
+      throw new AppError('RATE_LIMITED', 'Too many chat events, please slow down', 429);
+    }
+    recent.push(now);
+    chatRateWindows.set(key, recent);
+    if (chatRateWindows.size > 5000) chatRateWindows.clear();
+  };
   return async (command: RoutedCommand): Promise<unknown> => {
     const { event, payload, playerId, roomId } = command;
     const socket = remoteSocket(framework, command);
@@ -41,6 +54,7 @@ export function createCommandDispatcher(framework: MultiplayerFramework, coordin
         await assertFeatureEnabled('games.enabled', 'Games');
         await assertFeatureEnabled(Number(payload.stake) > 0 ? 'games.realMoney' : 'games.practice', 'Games');
         if ((typeof payload.gameId !== "string" || !isGameId(payload.gameId)) || !Number.isSafeInteger(payload.stake ?? 0) || Number(payload.stake ?? 0) < 0) throw new AppError('VALIDATION_ERROR', 'Invalid room game or stake', 400);
+        await assertGameEnabled(payload.gameId, Number(payload.stake ?? 0));
         if (payload.settings && typeof payload.settings === 'object' && Object.keys(payload.settings).some(k => k.startsWith('tournament') || ['configSnapshot','pendingMatchId','engineVersion','requiresGameStartValidation'].includes(k))) throw new AppError('VALIDATION_ERROR', 'Reserved room settings cannot be supplied by clients', 400);
         if (!await coordinator.leaveEndedRoom(command)) throw new AppError('INVALID_ACTION', 'Leave your current room before creating another', 409);
         await leaveQueueForRoom(playerId);
@@ -87,6 +101,7 @@ export function createCommandDispatcher(framework: MultiplayerFramework, coordin
       case 'room:kick':
         await framework.roomManager.kickPlayer(roomId!, String(payload.targetUserId), playerId); return { roomId };
       case 'chat:message': case 'chat:emoji': case 'chat:typing': {
+        assertDistributedChatRate(playerId, event);
         const player = room!.players.get(playerId) ?? room!.spectators.get(playerId);
         if (!player) throw new Error('NOT_IN_ROOM');
         const trimmedBody = String(payload.text ?? '').trim().slice(0, 500);

@@ -32,13 +32,21 @@ export class WinnerCalculator {
     const match = room.match;
     if (!match) throw new Error("No active match");
 
-    const winnerSeats = [...result.winnerSeats];
-    const draw = result.finished && winnerSeats.length === 0;
+    const activePlayers = [...room.players.values()].filter(
+      (p) => !p.isSpectator && p.seat !== null,
+    );
+    const rawWinnerSeats = [...result.winnerSeats];
+    // Treat both empty winnerSeats and multi-seat ties (e.g. tied match-timeout leaders) as a draw.
+    const draw =
+      result.finished &&
+      (rawWinnerSeats.length === 0 ||
+        (activePlayers.length > 1 && rawWinnerSeats.length >= activePlayers.length));
+    const winnerSeats = draw ? [] : rawWinnerSeats;
 
     const winnerIds: string[] = [];
     for (const seat of winnerSeats) {
-      for (const player of room.players.values()) {
-        if (!player.isSpectator && player.seat === seat && !winnerIds.includes(player.id)) {
+      for (const player of activePlayers) {
+        if (player.seat === seat && !winnerIds.includes(player.id)) {
           winnerIds.push(player.id);
         }
       }

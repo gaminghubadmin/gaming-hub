@@ -64,6 +64,18 @@ export const useAuthStore = create<AuthState>((set) => ({
         useWalletStore.getState().resetWallet();
       })
       .catch(() => undefined);
+    void import('./playerTournamentStore')
+      .then(({ usePlayerTournamentStore }) => {
+        const pt = usePlayerTournamentStore.getState();
+        if (pt.socket) pt.socket.disconnect();
+        pt.reset();
+      })
+      .catch(() => undefined);
+    void import('./adminTournamentStore')
+      .then(({ useAdminTournamentStore }) => {
+        useAdminTournamentStore.getState().disconnect();
+      })
+      .catch(() => undefined);
   },
   verifySession: async (session) => {
     if (!session) { useAuthStore.getState().clearAuth(); return 'signed_out'; }

@@ -88,8 +88,8 @@ export class ChessValidator implements GameValidator {
   }
 
   private isValidFen(fen: string): boolean {
-    const fenPattern = /^([rnbqkpRNBQKP1-8]+\/){7}[rnbqkpRNBQKP1-8]+\s[wb]\s[KQkq-]+\s[a-h][1-8]-?/;
-    return fenPattern.test(fen);
+    const fenPattern = /^([rnbqkpRNBQKP1-8]+\/){7}[rnbqkpRNBQKP1-8]+\s[wb]\s[KQkq-]+\s([a-h][36]|-)(\s\d+\s\d+)?$/;
+    return fenPattern.test(fen.trim());
   }
 }
 
@@ -103,8 +103,8 @@ export class LudoValidator implements GameValidator {
     const ludoState = state as any;
 
     if (action.type === "roll_dice" || action.type === "roll") {
-      const val = action.value as number;
-      if (val !== undefined && (val < 1 || val > 6)) {
+      const val = action.value;
+      if (val !== undefined && (typeof val !== "number" || !Number.isFinite(val) || val < 1 || val > 6)) {
         return {
           valid: false,
           reason: "Invalid dice value (must be 1-6)",

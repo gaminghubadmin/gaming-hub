@@ -29,7 +29,7 @@ import pino from "pino";
 import { env } from "./env";
 import { authenticateToken, revalidateSocketUser, type AuthenticatedUser } from "./auth";
 import { installSessionGuard, evictPreviousSessions } from "./sessionGuard";
-import { assertFeatureEnabled } from "./settings";
+import { assertFeatureEnabled, assertGameEnabled } from "./settings";
 import { requestSocketRematch, declineSocketRematch } from "./rematch";
 import { applySocketGameAction } from "./gameActions";
 import { registerRoomLifecycleHandlers } from "./roomHandlers";
@@ -251,8 +251,8 @@ async function main(): Promise<void> {
               res.end(JSON.stringify({ ok: false, error: `Player ${playerId} not connected` }));
               return;
             }
-            const token = (foundSocket.handshake.auth as { token?: string })?.token ?? "";
-            const user = await authenticateToken(token);
+            const existingUser = (foundSocket.data as { user?: AuthenticatedUser }).user;
+            const user = existingUser ?? await authenticateToken((foundSocket.handshake.auth as { token?: string })?.token ?? "");
             users.push(user);
             sockets.push(foundSocket);
           }
@@ -432,7 +432,7 @@ async function main(): Promise<void> {
             players: users.map((u) => u.userId),
           });
 
-          // Emit match found event
+          // Emit match found event and start the match so the room transitions to playing
           framework.syncManager.broadcastToRoom(roomRuntime, "game:match-found", {
             matchId,
             roomId,
@@ -445,7 +445,9 @@ async function main(): Promise<void> {
             })),
             status: "ready",
           });
+          roomRuntime.status = "playing";
           await framework.syncManager.broadcastRoomUpdate(roomRuntime);
+          await framework.syncManager.broadcastGameState(roomRuntime, []);
 
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, roomId, matchId }));
@@ -602,11 +604,12 @@ async function main(): Promise<void> {
       const result = payload.matchResult;
       if (!result || result.matchId !== event.matchId) throw new Error("INVALID_DURABLE_RESULT");
       const scores = Object.fromEntries(result.players.filter(p => p.score != null).map(p => [p.playerId, p.score!]));
+      const isDraw = Boolean(result.draw || result.winnerIds.length === 0);
       const settled = await settleMatch(event.matchId, { winnerIds: result.winnerIds, scores,
-        resultType: result.draw ? "DRAW" : "WIN", rated: payload.rated, reason: result.endReason ?? "NORMAL" });
+        resultType: isDraw ? "DRAW" : "WIN", rated: payload.rated, reason: result.endReason ?? "NORMAL" });
       if (payload.tournamentId && payload.tournamentRoundId) {
-        const isDraw = Boolean(result.draw || result.winnerIds.length !== 1);
-        const winnerId = !isDraw ? result.winnerIds[0] : undefined;
+        const isTournamentDraw = Boolean(result.draw || result.winnerIds.length !== 1);
+        const winnerId = !isTournamentDraw ? result.winnerIds[0] : undefined;
         const loserId = winnerId
           ? result.players.find(p => p.playerId !== winnerId)?.playerId
           : undefined;
@@ -617,13 +620,13 @@ async function main(): Promise<void> {
           ...(winnerId ? { winnerId } : {}),
           ...(loserId ? { loserId } : {}),
           scores,
-          isDraw,
+          isDraw: isTournamentDraw,
         });
       }
       io.to(`room:${event.roomId}`).emit("game:settlement-completed" as any, {
-        matchId: event.matchId, resultType: result.draw ? "DRAW" : "WIN", payouts: settled.result.payouts,
+        matchId: event.matchId, resultType: isDraw ? "DRAW" : "WIN", payouts: settled.result.payouts,
         coinsWon: settled.result.payouts.find(p => result.winnerIds.includes(p.userId))?.amount ?? 0,
-        isDraw: result.draw, refundPerPlayer: result.draw ? payload.stake ?? 0 : 0,
+        isDraw, refundPerPlayer: isDraw ? payload.stake ?? 0 : 0,
       });
     });
     resultWorker.start();
@@ -764,7 +767,7 @@ async function main(): Promise<void> {
     };
 
     // Room Management
-    registerRoomLifecycleHandlers(socket, framework, user.userId, guard, assertFeatureEnabled);
+    registerRoomLifecycleHandlers(socket, framework, user.userId, guard, assertFeatureEnabled, undefined, assertGameEnabled);
 
     socket.on("room:leave", (payload, ack) =>
       void guard(ack, async () => {
@@ -1097,8 +1100,11 @@ async function main(): Promise<void> {
     socket.on("disconnect", () => {
       // Teardown releases ownership; do not enqueue fresh work after ingress closes.
       if (shuttingDown) return;
-      // Remove from matchmaking
-      framework.matchmakingManager.removeFromQueue(user.userId);
+      // Remove from matchmaking only if no other active session socket remains for this user (prevents evicted old sockets from cancelling new searches)
+      const remainingSockets = io.sockets.adapter.rooms.get(`user:${user.userId}`);
+      if (!remainingSockets || remainingSockets.size === 0) {
+        framework.matchmakingManager.removeFromQueue(user.userId);
+      }
       
       const previousPresenceTimer = presenceTimers.get(user.userId);
       if (previousPresenceTimer) clearTimeout(previousPresenceTimer);
@@ -1116,7 +1122,7 @@ async function main(): Promise<void> {
       }, 1000));
 
       if (distributed) {
-        void sharedMatchmaking?.leave(user.userId).catch(() => undefined);
+        void sharedMatchmaking?.leave(user.userId, socket.id).catch(() => undefined);
         void durableStore.findPlayer(user.userId).then(room => room ? distributed!.route({ event: "disconnect", roomId: room.id,
           playerId: user.userId, socketId: socket.id, user: {}, payload: {} }) : undefined)
           .catch(() => logger.warn({ userId: user.userId }, "Disconnect awaiting owner recovery"));

@@ -241,9 +241,10 @@ export class GameCoinService {
           })),
         });
 
-        // Atomic Coin Deduction via Central Wallet Transaction Ledger
+        // Atomic Coin Deduction via Central Wallet Transaction Ledger (sorted by userId to prevent deadlocks)
         if (params.stake > 0) {
-          for (const p of params.players) {
+          const sortedPlayers = [...params.players].sort((a, b) => a.userId.localeCompare(b.userId));
+          for (const p of sortedPlayers) {
             await WalletTransactionService.createGameEntry(tx, {
               userId: p.userId,
               matchId: params.matchId,
@@ -407,7 +408,8 @@ export class GameCoinService {
           const debitedUserIds = new Set(wagers.map((w) => w.userId));
           const refundedUserIds = new Set(existingRefunds.map((r) => r.userId));
 
-          for (const player of currentMatch.players) {
+          const sortedPlayers = [...currentMatch.players].sort((a, b) => a.userId.localeCompare(b.userId));
+          for (const player of sortedPlayers) {
             if (debitedUserIds.has(player.userId) && !refundedUserIds.has(player.userId)) {
               await WalletTransactionService.createGameRefund(tx, {
                 userId: player.userId,

@@ -318,19 +318,21 @@ export class TimerManager {
    */
   private handleTimerExpiry(timerId: string): void {
     const callback = this.timerCallbacks.get(timerId);
+    // Clean up BEFORE running callback so a callback that re-arms the same timerId is not deleted.
+    this.timers.delete(timerId);
+    this.timerCallbacks.delete(timerId);
+    this.timerHandles.delete(timerId);
+
     if (callback) {
       try {
-        callback();
+        void Promise.resolve(callback()).catch((error) => {
+          this.framework.error(`Async timer callback error for ${timerId}`, error);
+        });
       } catch (error) {
         this.framework.error(`Timer callback error for ${timerId}`, error);
       }
     }
-    
-    // Clean up
-    this.timers.delete(timerId);
-    this.timerCallbacks.delete(timerId);
-    this.timerHandles.delete(timerId);
-    
+
     this.framework.log(`Timer expired: ${timerId}`);
   }
   

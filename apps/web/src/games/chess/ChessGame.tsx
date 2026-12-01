@@ -27,7 +27,7 @@ export const ChessGame: React.FC<ChessGameProps> = ({ mode: initialMode, stake, 
   const handleSceneReady = useCallback(() => setSceneReady(true), []);
   const handleGameOver = useCallback((isOver: boolean) => setLocalGameOver(isOver), []);
 
-  const participants = room?.players ?? [];
+  const participants = (room?.players ?? []).filter((p) => !p.isSpectator && p.seat != null);
   const seat = isMultiplayer ? (isSpectator ? null : mySeat) : null;
   const namesKey = isMultiplayer
     ? participants.map((p) => `${p.seat ?? 0}:${p.displayName}`).sort().join("|")

@@ -348,7 +348,8 @@ export async function createWithdrawalRequest(
         );
       }
 
-      if (amount > withdrawalLimits.singleWithdrawLimit) {
+      const amountCents = amount * 100;
+      if (amountCents > withdrawalLimits.singleWithdrawLimit) {
         throw new AppError(
           "WITHDRAWAL_LIMIT_EXCEEDED",
           `Withdrawal amount exceeds your limit of ${(withdrawalLimits.singleWithdrawLimit / 100).toFixed(2)}`,
@@ -373,7 +374,7 @@ export async function createWithdrawalRequest(
         _sum: { amount: true },
       });
 
-      if ((_sum.amount ?? 0) + amount > withdrawalLimits.dailyLimit) {
+      if (((_sum.amount ?? 0) + amount) * 100 > withdrawalLimits.dailyLimit) {
         throw new AppError(
           "DAILY_WITHDRAWAL_LIMIT_EXCEEDED",
           `Daily withdrawal limit of ${(withdrawalLimits.dailyLimit / 100).toFixed(2)} reached`,
@@ -394,7 +395,7 @@ export async function createWithdrawalRequest(
           },
           _sum: { amount: true },
         });
-        if ((monthSum.amount ?? 0) + amount > withdrawalLimits.monthlyLimit) {
+        if (((monthSum.amount ?? 0) + amount) * 100 > withdrawalLimits.monthlyLimit) {
           throw new AppError(
             "WITHDRAWAL_LIMIT_EXCEEDED",
             `Monthly withdrawal limit of ${(withdrawalLimits.monthlyLimit / 100).toFixed(2)} reached`,

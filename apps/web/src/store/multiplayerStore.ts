@@ -707,7 +707,7 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
                   ? [envelope.payload.winnerId]
                   : [],
             },
-            gameState: (envelope.payload.finalState as any) ?? get().gameState,
+            gameState: envelope.payload.finalState ? unpackCarromState(envelope.payload.finalState as JsonObject) : get().gameState,
             matchId: envelope.matchId,
             disconnectGrace: null,
             matchTimerWarning: null,
@@ -747,10 +747,22 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
       });
 
       socket.on("chat:message", (message) => {
+        const currentRoomId = get().room?.id;
+        if (currentRoomId && message.roomId && message.roomId !== currentRoomId) return;
         set({ messages: [...get().messages.slice(-199), message] });
       });
 
+      socket.on("chat:history" as any, (payload: { roomId?: string; messages?: any[] }) => {
+        const currentRoomId = get().room?.id;
+        if (currentRoomId && payload?.roomId && payload.roomId !== currentRoomId) return;
+        if (Array.isArray(payload?.messages)) {
+          set({ messages: payload.messages.slice(-200) });
+        }
+      });
+
       socket.on("chat:emoji", (emoji) => {
+        const currentRoomId = get().room?.id;
+        if (currentRoomId && emoji.roomId && emoji.roomId !== currentRoomId) return;
         set({ emojis: [...get().emojis.slice(-9), emoji] });
       });
 
@@ -1086,7 +1098,7 @@ export const useMultiplayerStore = create<MultiplayerState>((set, get) => ({
     
     const logAction = !["table-tennis", "fruit-ninja", "snake-vs-worms"].includes(room.gameId);
     if (logAction) console.log("[MultiplayerStore] Client sending game:action to room", room.id, "with action:", action);
-    const actionSocket = ["snooker", "snake-vs-worms", "table-tennis"].includes(room.gameId) ? socket.timeout(8000) : socket;
+    const actionSocket = typeof socket.timeout === "function" ? socket.timeout(8000) : socket;
     const userId = useAuthStore.getState().user?.id ?? "";
     const scope = `${matchId}:${userId}`;
     const accepted = room.players.find(p => p.id === userId)?.lastAcceptedActionSequence ?? 0;

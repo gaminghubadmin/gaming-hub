@@ -413,8 +413,8 @@ export class RoomManager {
       throw new Error("Only host can kick players");
     }
     
-    // Cannot kick during active match
-    if (room.status === "playing") {
+    // Cannot kick during active or starting (funded) match
+    if (room.status === "playing" || room.status === "starting") {
       throw new Error("Cannot kick players during active match");
     }
     
@@ -431,12 +431,20 @@ export class RoomManager {
     this.playerRoomMap.delete(targetPlayerId);
     this.framework.playerManager.releasePlayer(targetPlayerId);
     
-    // Disconnect player's sockets
+    // Disconnect player's sockets (works across local and distributed Redis adapter replicas)
     for (const socketId of player.socketIds) {
       const socket = this.framework.io.sockets.sockets.get(socketId);
       if (socket) {
         socket.leave(room.ioName);
         socket.emit("player:kicked", {
+          roomId,
+          playerId: targetPlayerId,
+          byUserId: kickedById,
+          reason: "kicked_by_host",
+        });
+      } else {
+        void this.framework.io.in(socketId).socketsLeave(room.ioName);
+        this.framework.io.to(socketId).emit("player:kicked", {
           roomId,
           playerId: targetPlayerId,
           byUserId: kickedById,
@@ -683,7 +691,9 @@ export class RoomManager {
       // the room back to "waiting".
       const current = this.rooms.get(roomId);
       if (!current || current.status !== "ended") return;
-      this.closeRoom(roomId, "match_finished");
+      void this.closeRoom(roomId, "match_finished").catch((err) => {
+        this.framework.error(`Failed to close ended room ${roomId}`, err);
+      });
     }, delayMs ?? this.framework.config.endedRoomLingerMs);
     
     this.roomExpirationTimers.set(roomId, timer);

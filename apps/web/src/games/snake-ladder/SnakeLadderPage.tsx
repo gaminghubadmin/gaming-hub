@@ -25,7 +25,7 @@ export function SnakeLadderPage({ mode = 'ai', stake = 10, onBack = () => {} }: 
 
   const isMultiplayer = mode === "multiplayer";
   const isGameOver = localGameOver || (isMultiplayer && Boolean(storeWinner));
-  const participants = room?.players ?? [];
+  const participants = (room?.players ?? []).filter((p) => !p.isSpectator && p.seat != null);
   const maxPlayers = room?.maxPlayers ?? 2;
 
   const namesKey = isMultiplayer

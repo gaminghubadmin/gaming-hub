@@ -165,19 +165,22 @@ export function MultiplayerMatchControls() {
           )}
         </div>
       )}
-      {playing && canAct && baseEngine && (
+      {playing && canAct && baseEngine && (() => {
+        const supportsDraw = room.gameId !== "fruit-ninja" && room.gameId !== "snake-vs-worms";
+        const supportsPause = room.gameId !== "fruit-ninja";
+        return (
         <div className="grid grid-cols-2 gap-2">
           {/* Resign */}
           <button
             onClick={() => void run({ type: "resign" })}
-            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold transition-colors"
+            className={`${supportsDraw ? "" : "col-span-2 "}flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold transition-colors`}
             title="Resign the match"
           >
             <Flag className="w-3.5 h-3.5" /> Resign
           </button>
 
           {/* Draw offer / accept / decline */}
-          {drawOfferedBy === mySeat ? (
+          {supportsDraw && (drawOfferedBy === mySeat ? (
             <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-[10px] text-slate-400">
               <Handshake className="w-3.5 h-3.5 text-indigo-400" /> Draw offered
             </div>
@@ -206,10 +209,10 @@ export function MultiplayerMatchControls() {
             >
               <Handshake className="w-3.5 h-3.5" /> Offer draw
             </button>
-          )}
+          ))}
 
           {/* Pause / resume */}
-          {statePaused ? (
+          {supportsPause && (statePaused ? (
             <button
               onClick={() => void run({ type: "resume" })}
               className="col-span-2 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-bold transition-colors"
@@ -225,9 +228,10 @@ export function MultiplayerMatchControls() {
             >
               <Pause className="w-3.5 h-3.5" /> Pause match
             </button>
-          )}
+          ))}
         </div>
-      )}
+        );
+      })()}
 
       {playing && canAct && !baseEngine && (
         <div className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-[10px] text-slate-500">

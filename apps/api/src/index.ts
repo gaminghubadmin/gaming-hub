@@ -65,14 +65,22 @@ async function main() {
       });
   }, TOURNAMENT_SCHEDULER_INTERVAL_MS);
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     app.log.info({ signal }, "Shutting down");
     clearInterval(scheduler);
     clearInterval(tournamentScheduler);
     clearInterval(provisionScheduler);
-    await app.close();
-    await prisma.$disconnect();
-    process.exit(0);
+    try {
+      await app.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    } catch (err) {
+      app.log.error({ err }, "Error during graceful shutdown");
+      process.exit(1);
+    }
   };
 
   process.on("SIGINT", () => void shutdown("SIGINT"));

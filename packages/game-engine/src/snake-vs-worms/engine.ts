@@ -136,11 +136,6 @@ export class SnakeVsWormsEngine extends MultiplayerGameEngine<InternalState, Sna
     return state;
   }
 
-  protected override validateAction(action: SnakeVsWormsAction, seat: number): string | null {
-    if (action.type === "resign") return this.validateBaseAction(action, seat, this.state);
-    return super.validateAction(action, seat);
-  }
-
   protected override applyBaseAction(action: PlayerAction, seat: number, state: InternalState): EngineActionResult<InternalState> | null {
     const result = super.applyBaseAction(action, seat, state);
     if (!result?.ok) return result;

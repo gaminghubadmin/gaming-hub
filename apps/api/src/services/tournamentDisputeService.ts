@@ -128,10 +128,9 @@ export async function createTournamentDispute(
 
   const disputeCode = `DISP-${Math.floor(100000 + Math.random() * 900000)}`;
 
-  // Create dispute record
-  const dispute = await prisma.tournamentDispute.upsert({
-    where: { matchId_userId: { matchId, userId } },
-    create: {
+  // Create dispute record (use create instead of upsert so concurrent requests cannot reopen resolved disputes)
+  const dispute = await prisma.tournamentDispute.create({
+    data: {
       disputeId: disputeCode,
       tournamentId: roundSlot.tournamentId,
       matchId,
@@ -142,17 +141,6 @@ export async function createTournamentDispute(
       evidenceUrls: evidenceUrls as any,
       priority,
       status: "OPEN",
-    },
-    update: {
-      reason,
-      description: description.trim(),
-      evidenceUrls: evidenceUrls as any,
-      priority,
-      status: "OPEN",
-      resolutionAction: null,
-      adminNotes: null,
-      resolvedBy: null,
-      resolvedAt: null,
     },
   });
 

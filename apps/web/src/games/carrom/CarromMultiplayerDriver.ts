@@ -450,13 +450,12 @@ export default class CarromMultiplayerDriver {
       }
     }
 
-    // Fallback win from finished flag or winner object.
+    // Fallback win from finished flag or winner object (only when there is a single winner, not a draw).
     if ((state.finished || winner) && !this.winFired) {
-      const seat =
-        winner?.winnerSeats?.[0] ?? state.winnerSeats?.[0];
-      if (seat !== undefined) {
+      const winnerSeats = winner?.winnerSeats ?? state.winnerSeats ?? [];
+      if (winnerSeats.length === 1) {
         this.winFired = true;
-        this.onWin?.(seat);
+        this.onWin?.(winnerSeats[0]);
       }
     }
   }

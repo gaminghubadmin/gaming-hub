@@ -117,7 +117,12 @@ export async function securityRoutes(app: FastifyInstance) {
     if (profile.twoFactorEnabled && !data.reset) {
       throw new AppError("VALIDATION_ERROR", "2FA is already enabled", 400);
     }
-    if (profile.twoFactorEnabled) await requireMfa(request, reply);
+    if (profile.twoFactorEnabled) {
+      await requireMfa(request, reply);
+      if (profile.passwordHash && !data.currentPassword) {
+        throw new AppError("VALIDATION_ERROR", "Current password is required to reset 2FA", 400);
+      }
+    }
 
     if (data.currentPassword) {
       const attempt = await RateLimitService.checkSharedRateLimit(`factor-setup:${user.id}`, "AUTH", { maxRequests: 5, windowSeconds: 900 });

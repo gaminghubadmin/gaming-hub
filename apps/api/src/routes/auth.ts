@@ -89,13 +89,13 @@ export async function authRoutes(app: FastifyInstance) {
         getCategorySettings("auth"),
       ]);
 
-      // Check if platform is under maintenance mode (allow admins to sign in so they can turn it off)
+      // Check if platform is under maintenance mode (allow admins & custom admin roles to sign in so they can turn it off)
       if (general.maintenanceEnabled) {
         const existingUser = await prisma.user.findUnique({
           where: { id: verified.sub },
-          select: { role: true },
+          select: { role: true, customRoleId: true },
         });
-        const isAdmin = existingUser?.role === "ADMIN";
+        const isAdmin = existingUser?.role === "ADMIN" || (existingUser?.role === "CUSTOM" && Boolean(existingUser.customRoleId));
         if (!isAdmin) {
           auditFromRequest(request, {
             actorType: "system",

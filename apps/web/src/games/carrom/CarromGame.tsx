@@ -34,7 +34,7 @@ export const CarromGame: React.FC<CarromGameProps> = ({ mode, stake, onBack }) =
 
   if (mode === 'multiplayer') {
     const names = (room?.players ?? [])
-      .slice()
+      .filter((p) => !p.isSpectator && p.seat != null)
       .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
       .map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
 

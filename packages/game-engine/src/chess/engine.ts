@@ -581,6 +581,7 @@ export class ChessEngine extends ServerGameEngine<ChessState, ChessAction> {
         } else {
           winnerSeats = [whiteSeat, blackSeat];
           resultStr = "1/2-1/2";
+          next.draw = true;
         }
       }
       next.finished = true;

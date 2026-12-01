@@ -120,7 +120,8 @@ export class SettlementService {
 
         const payouts: { userId: string; amount: number; type: "PRIZE" | "REFUND" | "NONE" }[] = [];
 
-        for (const player of match.players) {
+        const sortedPlayers = [...match.players].sort((a, b) => a.userId.localeCompare(b.userId));
+        for (const player of sortedPlayers) {
           let result: "win" | "loss" | "draw";
 
           if (isDraw) {

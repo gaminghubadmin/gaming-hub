@@ -326,6 +326,10 @@ export class RefundService {
       throw new AppError("NOT_FOUND", "Match not found", 404);
     }
 
+    if (match.status === "FINISHED") {
+      throw new AppError("INVALID_ACTION", "Cannot cancel or abort an already finished match", 409);
+    }
+
     // Find all users who were debited for this match
     const debits = await prisma.transaction.findMany({
       where: {
@@ -346,8 +350,8 @@ export class RefundService {
       refunds.push(res);
     }
 
-    await prisma.match.update({
-      where: { id: params.matchId },
+    await prisma.match.updateMany({
+      where: { id: params.matchId, status: { not: "FINISHED" } },
       data: {
         status: "ABORTED",
         endedAt: new Date(),

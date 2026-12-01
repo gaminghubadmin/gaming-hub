@@ -23,5 +23,5 @@ export function useGameLoadAck(gameId: string, mode: string, boardRendered: bool
     void acknowledge();
     const timer = setInterval(() => { void acknowledge(); }, 1000);
     return () => { active = false; clearInterval(timer); };
-  }, [mode, boardRendered, loading, hasState, connected, socket, roomId, matchId]);
+  }, [isSpectator, mode, boardRendered, loading, hasState, connected, socket, roomId, matchId]);
 }

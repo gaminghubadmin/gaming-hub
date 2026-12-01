@@ -376,7 +376,7 @@ export async function adminRolesRoutes(app: FastifyInstance) {
     const admin = await requirePermission(request, "admin:roles:edit", prisma);
     const { id, userId } = routeParams(request);
 
-    const role = await prisma.customRole.findUnique({ where: { id } });
+    const role = await prisma.customRole.findUnique({ where: { id }, include: { permissions: true } });
     if (!role) {
       throw new AppError("NOT_FOUND", "Role not found", 404);
     }
@@ -393,6 +393,7 @@ export async function adminRolesRoutes(app: FastifyInstance) {
     if (target.role === "ADMIN" && admin.role !== "ADMIN") {
       throw new AppError("FORBIDDEN", "Only administrators can modify an administrator's role", 403);
     }
+    await assertRoleGrant(admin, role.permissions.map((p) => p.permission), prisma);
 
     if (target.customRoleId === id) {
       await prisma.user.update({

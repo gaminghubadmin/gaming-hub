@@ -232,7 +232,8 @@ export const TableTennisGame: React.FC<TableTennisProps> = ({ mode, stake, onBac
   // Multiplayer Driver Lifecycle
   useEffect(() => {
     if (mode === 'multiplayer' && room && matchId && !multiplayerInitializedRef.current) {
-      const names = [...room.players]
+      const names = room.players
+        .filter((p) => !p.isSpectator && p.seat != null)
         .sort((a, b) => (a.seat ?? 0) - (b.seat ?? 0))
         .map((p) => p.displayName || `Player ${(p.seat ?? 0) + 1}`);
 

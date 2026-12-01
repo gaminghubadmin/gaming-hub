@@ -1,6 +1,6 @@
 import type { Socket } from "socket.io";
 import type { MultiplayerFramework } from "@gaming-hub/multiplayer";
-import { AppError } from "@gaming-hub/shared";
+import { AppError, isGameId, type GameId } from "@gaming-hub/shared";
 import type { ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketErrorPayload } from "@gaming-hub/socket";
 
 type RoomSocket = Socket<ClientToServerEvents, ServerToClientEvents, InterServerEvents>;
@@ -14,14 +14,31 @@ export function registerRoomLifecycleHandlers(
   guard: (ack: ErrorAck | undefined, task: () => Promise<void>) => Promise<void>,
   assertFeatureEnabled: (flag: string, label: string) => Promise<void>,
   onJoin?: (roomId: string) => void,
+  assertGameEnabledFn?: (gameId: GameId, stake: number) => Promise<unknown>,
 ): void {
   socket.on("room:create", (payload, ack) =>
     void guard(ack, async () => {
       await assertFeatureEnabled("games.enabled", "Games");
-      if (payload.stake > 0) {
+      const stake = Number(payload.stake ?? 0);
+      if (typeof payload.gameId !== "string" || !isGameId(payload.gameId) || !Number.isSafeInteger(stake) || stake < 0) {
+        throw new AppError("VALIDATION_ERROR", "Invalid room game or stake", 400);
+      }
+      if (stake > 0) {
         await assertFeatureEnabled("games.realMoney", "Real-money play");
       } else {
         await assertFeatureEnabled("games.practice", "Practice mode");
+      }
+      if (assertGameEnabledFn) {
+        await assertGameEnabledFn(payload.gameId, stake);
+      }
+      if (
+        payload.settings &&
+        typeof payload.settings === "object" &&
+        Object.keys(payload.settings).some(
+          (k) => k.startsWith("tournament") || ["configSnapshot", "pendingMatchId", "engineVersion", "requiresGameStartValidation"].includes(k),
+        )
+      ) {
+        throw new AppError("VALIDATION_ERROR", "Reserved room settings cannot be supplied by clients", 400);
       }
 
       // Remove from matchmaking if in queue
@@ -32,7 +49,7 @@ export function registerRoomLifecycleHandlers(
         hostId: userId,
         hostSocket: socket,
         isPrivate: payload.isPrivate,
-        stake: payload.stake,
+        stake,
         maxPlayers: payload.maxPlayers ?? 4,
         settings: payload.settings,
       });
@@ -57,6 +74,7 @@ export function registerRoomLifecycleHandlers(
         playerId: userId,
         socket,
         asSpectator: payload.asSpectator,
+        password: typeof (payload as { password?: unknown }).password === "string" ? (payload as { password?: string }).password : undefined,
       });
 
       onJoin?.(room.id);

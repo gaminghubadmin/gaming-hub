@@ -168,7 +168,10 @@ export abstract class MultiplayerGameEngine<
     next.endReason = "turn-timeout";
     next.turnStartedAtMs = null;
     next.matchStartedAtMs = null;
-    const winnerSeats = seat === 0 ? [1] : [0];
+    const remainingSeats = this.players
+      .map((p) => p.seat)
+      .filter((s) => s !== seat);
+    const winnerSeats = remainingSeats.length > 0 ? remainingSeats : [seat === 0 ? 1 : 0];
     next.winnerSeats = winnerSeats;
     return {
       ok: true,
@@ -344,6 +347,9 @@ export abstract class MultiplayerGameEngine<
         if ("winner" in next) {
           (next as unknown as Record<string, unknown>).winner = next.winnerSeats[0] ?? null;
         }
+        if ("phase" in next) {
+          (next as unknown as Record<string, unknown>).phase = "finished";
+        }
         next.endReason = "resign";
         next.turnStartedAtMs = null;
         next.matchStartedAtMs = null;
@@ -374,6 +380,9 @@ export abstract class MultiplayerGameEngine<
         next.finished = true;
         next.gameOver = true;
         next.winnerSeats = [];
+        if ("phase" in next) {
+          (next as unknown as Record<string, unknown>).phase = "finished";
+        }
         next.endReason = "agreement";
         next.turnStartedAtMs = null;
         next.matchStartedAtMs = null;

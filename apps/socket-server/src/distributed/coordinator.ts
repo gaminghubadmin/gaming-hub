@@ -201,8 +201,9 @@ export class DistributedRoomCoordinator {
     // from PostgreSQL on every paddle input; takeover loads the full checkpoint.
     // A currently owned room is already resolved. The local path still asserts
     // its Redis fence before processing/publication; no client identity is trusted.
+    const isPresentationOnly = command.event === "carrom:striker-position" || command.event === "snooker:aim-position" || command.event === "chat:typing";
     if (command.roomId && this.owned.has(command.roomId) && this.framework.roomManager.getRoom(command.roomId)) {
-      return this.local(command.roomId, () => this.dispatch(command), command.event === "carrom:striker-position");
+      return this.local(command.roomId, () => this.dispatch(command), isPresentationOnly);
     }
     const stored = await this.store.resolveRoom({ roomId: command.roomId, code: command.code,
       matchId: command.payload.matchId ? String(command.payload.matchId) : undefined });
@@ -214,7 +215,7 @@ export class DistributedRoomCoordinator {
     }
     command = { ...command, roomId: stored.id };
     const lease = await this.ownership.inspect(stored.id);
-    if (!lease || lease.ownerId === this.instanceId) return this.local(stored.id, () => this.dispatch(command), command.event === "carrom:striker-position");
+    if (!lease || lease.ownerId === this.instanceId) return this.local(stored.id, () => this.dispatch(command), isPresentationOnly);
     if (this.pending.size >= 256) throw new Error("ROOM_QUEUE_OVERLOADED");
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {

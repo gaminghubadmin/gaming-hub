@@ -52,11 +52,20 @@ async function getVersionConfig(): Promise<VersionCacheEntry> {
 // ─── Main Authenticate Handler ─────────────────────────────────────────────────
 
 const userActivityThrottle = new Map<string, number>();
+const MAX_ACTIVITY_THROTTLE_ENTRIES = 10_000;
 
 export function touchUserPresence(userId: string): void {
   const now = Date.now();
   const lastTouch = userActivityThrottle.get(userId) ?? 0;
   if (now - lastTouch > 20_000) {
+    if (userActivityThrottle.size >= MAX_ACTIVITY_THROTTLE_ENTRIES) {
+      for (const [key, ts] of userActivityThrottle) {
+        if (now - ts > 60_000) userActivityThrottle.delete(key);
+      }
+      if (userActivityThrottle.size >= MAX_ACTIVITY_THROTTLE_ENTRIES) {
+        userActivityThrottle.clear();
+      }
+    }
     userActivityThrottle.set(userId, now);
     prisma.user
       .update({

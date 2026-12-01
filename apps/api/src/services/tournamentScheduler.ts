@@ -159,7 +159,7 @@ async function openScheduledRegistrations(): Promise<number> {
 async function autoStartWhenFull(): Promise<number> {
   const full = await prisma.tournament.findMany({
     where: {
-      status: "REGISTRATION_OPEN",
+      status: { in: ["REGISTRATION_OPEN", "REGISTRATION_CLOSED"] },
       autoStartWhenFull: true,
     },
     include: { _count: { select: { players: true } } },
@@ -169,12 +169,14 @@ async function autoStartWhenFull(): Promise<number> {
   for (const t of full) {
     if (t._count.players < t.maxPlayers) continue; // not full yet
     try {
-      // Close registration first
-      await transitionTournamentStatus(t.id, "REGISTRATION_CLOSED", null);
-      auditEvent("TOURNAMENT_SCHEDULER_REGISTRATION_CLOSED", {
-        reason: "autoStartWhenFull",
-        playerCount: t._count.players,
-      }, t.id);
+      // Close registration first if still open
+      if (t.status === "REGISTRATION_OPEN") {
+        await transitionTournamentStatus(t.id, "REGISTRATION_CLOSED", null);
+        auditEvent("TOURNAMENT_SCHEDULER_REGISTRATION_CLOSED", {
+          reason: "autoStartWhenFull",
+          playerCount: t._count.players,
+        }, t.id);
+      }
 
       // Then start if eligible (players >= minPlayers)
       if (t._count.players >= (t.minPlayers ?? 2)) {
@@ -210,12 +212,31 @@ async function startEligibleTournaments(): Promise<number> {
       status: "REGISTRATION_CLOSED",
       startTime: { lte: now },
     },
-    select: { id: true },
+    select: {
+      id: true,
+      minPlayers: true,
+      _count: { select: { players: true } },
+    },
   });
 
   let processed = 0;
   for (const t of eligible) {
     try {
+      const minRequired = t.minPlayers ?? 2;
+      if (t._count.players < minRequired) {
+        await cancelTournamentWithRefunds(
+          t.id,
+          `Minimum players (${minRequired}) not reached (${t._count.players} registered)`,
+          null,
+        );
+        auditEvent("TOURNAMENT_SCHEDULER_REGISTRATION_CANCELLED", {
+          reason: "insufficient_players_at_start",
+          playerCount: t._count.players,
+          minPlayers: minRequired,
+        }, t.id);
+        processed++;
+        continue;
+      }
       await startTournament(t.id, null);
       auditEvent("TOURNAMENT_SCHEDULER_STARTED", {}, t.id);
       processed++;

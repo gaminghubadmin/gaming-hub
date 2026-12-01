@@ -27,7 +27,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({ mode: initialMode, stake, on
   const [isPlaying, setIsPlaying] = useState(isMultiplayer);
   const [playMode, setPlayMode] = useState<"ai" | "pvp">(isMultiplayer ? "pvp" : "ai");
 
-  const participants = room?.players ?? [];
+  const participants = (room?.players ?? []).filter((p) => !p.isSpectator && p.seat != null);
   const maxPlayers = room?.maxPlayers ?? 2;
   const onlinePlayers = isMultiplayer
     ? (participants.length > 0 ? participants.length : (maxPlayers > 0 ? maxPlayers : 2))

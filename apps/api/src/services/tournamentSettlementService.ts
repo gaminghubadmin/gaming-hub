@@ -424,10 +424,19 @@ export class TournamentSettlementService {
       const idempotencyKey = `SETTLEMENT:TOURNAMENT_PRIZE:${tournamentId}:${player.userId}:${prize.rank}`;
 
       try {
-        await prisma.tournamentPrize.update({
-          where: { id: prizeRecord.id },
+        const claimed = await prisma.tournamentPrize.updateMany({
+          where: { id: prizeRecord.id, status: { not: "COMPLETED" } },
           data: { status: "PROCESSING", lastAttemptAt: new Date() },
         });
+        if (claimed.count === 0) {
+          completedPrizes.push({
+            userId: player.userId,
+            rank: prize.rank,
+            amount: prize.amount,
+            transactionId: prizeRecord.transactionId ?? undefined,
+          });
+          continue;
+        }
 
         await IdempotencyService.executeOnce({
           key: idempotencyKey,
@@ -567,8 +576,8 @@ export class TournamentSettlementService {
       }
     }
 
-    // If ALL expected prizes succeeded, transition tournament to SETTLED
-    if (failedPrizes.length === 0 && completedPrizes.length > 0) {
+    // If ALL expected prizes succeeded (including 0-prize free tournaments), transition tournament to SETTLED
+    if (failedPrizes.length === 0) {
       await prisma.tournament.update({
         where: { id: tournamentId },
         data: {

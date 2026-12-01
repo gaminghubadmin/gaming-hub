@@ -156,21 +156,21 @@ export function buildApp() {
   // is read-only for everyone except health checks, the public flag snapshot,
   // authentication, and the admin panel (so admins can switch it back off).
   app.addHook("onRequest", async (request) => {
-    const { url } = request;
+    const path = request.url.split("?")[0] ?? request.url;
     if (
-      url === "/health" ||
-      url.startsWith("/health/") ||
-      url === "/api/health" ||
-      url.startsWith("/api/health/") ||
-      url === "/api/feature-flags" ||
-      url === "/api/features/flags" ||
-      url.startsWith("/api/auth/") ||
-      url.startsWith("/api/admin/") ||
+      path === "/health" ||
+      path.startsWith("/health/") ||
+      path === "/api/health" ||
+      path.startsWith("/api/health/") ||
+      path === "/api/feature-flags" ||
+      path === "/api/features/flags" ||
+      path.startsWith("/api/auth/") ||
+      path.startsWith("/api/admin/") ||
       // Version config must always be readable (even under maintenance) so the
       // Android gate can evaluate before the user does anything.
-      url === "/api/app/version-config" ||
+      path === "/api/app/version-config" ||
       // Authenticated internal service calls (e.g. active match settlement/cancel) must not fail during maintenance.
-      (url.startsWith("/internal/") && isValidInternalApiKey(request.headers["x-internal-key"]))
+      (path.startsWith("/internal/") && isValidInternalApiKey(request.headers["x-internal-key"]))
     ) {
       return;
     }

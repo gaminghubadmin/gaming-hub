@@ -169,12 +169,13 @@ export class AntiCheatManager {
     const now = Date.now();
     this.idlePlayers.delete(player.id);
 
-    // 1. Authoritative 10-Minute Hard Match Timer Protection
-    const MATCH_HARD_LIMIT_MS = 10 * 60 * 1000; // 10 minutes
-    if (room.match && room.match.startedAt) {
+    // 1. Authoritative Match Deadline Protection (respects each engine's configured deadline; never blocks resign)
+    if (room.match && room.match.startedAt && action.type !== "resign") {
       const elapsed = now - room.match.startedAt;
-      const deadline = ["snooker", "snake-vs-worms"].includes(room.config.gameId) ? (room.match.engine as EngineInstance).currentMatchDeadline : room.match.startedAt + MATCH_HARD_LIMIT_MS;
-      if (!(["snooker", "snake-vs-worms"].includes(room.config.gameId) && action.type === "resign") && deadline && now > deadline) {
+      const engineDeadline = (room.match.engine as EngineInstance).currentMatchDeadline;
+      const configuredDuration = room.config.settings?.matchTimerDurationMs ?? 0;
+      const deadline = engineDeadline ?? (configuredDuration > 0 ? room.match.startedAt + configuredDuration : null);
+      if (deadline && now > deadline) {
         this.logSuspiciousEvent({
           playerId: player.id,
           roomId: room.id,
@@ -185,7 +186,7 @@ export class AntiCheatManager {
         });
         return {
           valid: false,
-          reason: "Match deadline exceeded (10-minute limit)",
+          reason: "Match deadline exceeded",
           confidence: 1.0,
         };
       }
@@ -272,12 +273,13 @@ export class AntiCheatManager {
       actionSequence: this.getNextActionSequence(player.id),
     };
 
-    // 1. Authoritative 10-Minute Hard Match Timer Protection
-    const MATCH_HARD_LIMIT_MS = 10 * 60 * 1000; // 10 minutes
-    if (room.match && room.match.startedAt) {
+    // 1. Authoritative Match Deadline Protection (respects each engine's configured deadline; never blocks resign)
+    if (room.match && room.match.startedAt && action.type !== "resign") {
       const elapsed = now - room.match.startedAt;
-      const deadline = ["snooker", "snake-vs-worms"].includes(room.config.gameId) ? (room.match.engine as EngineInstance).currentMatchDeadline : room.match.startedAt + MATCH_HARD_LIMIT_MS;
-      if (!(["snooker", "snake-vs-worms"].includes(room.config.gameId) && action.type === "resign") && deadline && now > deadline) {
+      const engineDeadline = (room.match.engine as EngineInstance).currentMatchDeadline;
+      const configuredDuration = room.config.settings?.matchTimerDurationMs ?? 0;
+      const deadline = engineDeadline ?? (configuredDuration > 0 ? room.match.startedAt + configuredDuration : null);
+      if (deadline && now > deadline) {
         this.logSuspiciousEvent({
           playerId: player.id,
           roomId: room.id,
@@ -288,7 +290,7 @@ export class AntiCheatManager {
         });
         return {
           valid: false,
-          reason: "Match deadline exceeded (10-minute limit)",
+          reason: "Match deadline exceeded",
           confidence: 1.0,
         };
       }

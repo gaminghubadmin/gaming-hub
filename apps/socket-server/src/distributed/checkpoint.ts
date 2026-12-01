@@ -4,7 +4,11 @@ import type { RoomRuntime, PlayerRuntime, MatchRuntime } from '@gaming-hub/multi
 import type { MultiplayerFramework } from '@gaming-hub/multiplayer';
 
 type StoredPlayer = Pick<PlayerRuntime, 'id' | 'userId' | 'seat' | 'isReady' | 'isHost' | 'isSpectator' |
-  'connectionStatus' | 'joinedAt' | 'lastActivityAt' | 'afkWarnings' | 'packetSequenceNumber'>;
+  'connectionStatus' | 'joinedAt' | 'lastActivityAt' | 'afkWarnings' | 'packetSequenceNumber'> & {
+  username?: string;
+  displayName?: string;
+  avatarUrl?: string | null;
+};
 export interface RoomCheckpoint {
   schemaVersion: 1;
   room: Pick<RoomRuntime, 'id' | 'code' | 'ioName' | 'config' | 'hostId' | 'status' | 'createdAt' | 'expiresAt' | 'locked' | 'rematch' | 'lifecyclePhase' | 'countdownEndsAt' | 'pendingMatchId'>;
@@ -15,7 +19,8 @@ export interface RoomCheckpoint {
   match: (Omit<MatchRuntime, 'engine' | 'stateSnapshots'> & { engine: EngineCheckpoint }) | null;
 }
 function playerState(player: PlayerRuntime): StoredPlayer {
-  return { id: player.id, userId: player.userId, seat: player.seat, isReady: player.isReady,
+  return { id: player.id, userId: player.userId, username: player.username, displayName: player.displayName,
+    avatarUrl: player.avatarUrl, seat: player.seat, isReady: player.isReady,
     isHost: player.isHost, isSpectator: player.isSpectator, connectionStatus: player.connectionStatus,
     joinedAt: player.joinedAt, lastActivityAt: player.lastActivityAt, afkWarnings: player.afkWarnings,
     packetSequenceNumber: player.packetSequenceNumber };
@@ -35,7 +40,7 @@ export function serializeRoomCheckpoint(framework: MultiplayerFramework, room: R
     stateVersion: framework.syncManager.getStateVersion(room.id), match });
 }
 function restorePlayer(player: StoredPlayer): PlayerRuntime {
-  return { ...player, username: 'Player', displayName: 'Player', avatarUrl: null,
+  return { ...player, username: player.username ?? 'Player', displayName: player.displayName ?? 'Player', avatarUrl: player.avatarUrl ?? null,
     socketIds: new Set(), pendingActions: [], reconnectionAttempts: 0, lastPingMs: null };
 }
 export function restoreRoomCheckpoint(framework: MultiplayerFramework, snapshot: RoomCheckpoint): RoomRuntime {

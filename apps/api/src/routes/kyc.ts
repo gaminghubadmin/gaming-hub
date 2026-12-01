@@ -94,14 +94,17 @@ export async function kycRoutes(app: FastifyInstance) {
     };
   });
 
-  app.post("/api/kyc/request-level", { preHandler: authenticate }, async (request) => {
+  app.post("/api/kyc/request-level", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     await assertFeatureEnabled("support.kyc", "KYC verification");
-    const body = request.body as { level: string };
-    const level = body.level as KycLevel;
+    const body = (request.body ?? {}) as { level?: unknown };
+    const level = typeof body.level === "string" ? (body.level as KycLevel) : undefined;
 
-    if (!Object.values(KycLevel).includes(level)) {
+    if (!level || !Object.values(KycLevel).includes(level)) {
       throw new AppError("VALIDATION_ERROR", "Invalid KYC level", 400);
+    }
+    if (level !== KycLevel.LEVEL_1) {
+      throw new AppError("VALIDATION_ERROR", "Initial KYC request must start at LEVEL_1", 400);
     }
 
     const existingRequest = await KycService.getByUserId(user.id);
@@ -184,7 +187,10 @@ export async function kycRoutes(app: FastifyInstance) {
     const user = requireUser(request);
     await assertFeatureEnabled("support.kyc", "KYC verification");
     const params = request.params as { documentId: string };
-    const body = request.body as { requestId: string };
+    const body = (request.body ?? {}) as { requestId?: unknown };
+    if (typeof body.requestId !== "string" || !body.requestId.trim()) {
+      throw new AppError("VALIDATION_ERROR", "requestId is required", 400);
+    }
 
     await KycService.deleteDocument(body.requestId, params.documentId, user.id);
 
@@ -194,7 +200,10 @@ export async function kycRoutes(app: FastifyInstance) {
   app.post("/api/kyc/submit", { preHandler: [authenticate, requireMfa] }, async (request) => {
     const user = requireUser(request);
     await assertFeatureEnabled("support.kyc", "KYC verification");
-    const body = request.body as { requestId: string };
+    const body = (request.body ?? {}) as { requestId?: unknown };
+    if (typeof body.requestId !== "string" || !body.requestId.trim()) {
+      throw new AppError("VALIDATION_ERROR", "requestId is required", 400);
+    }
 
     try {
       const kycRequest = await KycService.submit(body.requestId, user.id);

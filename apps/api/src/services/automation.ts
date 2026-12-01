@@ -11,7 +11,8 @@ export type JobName =
   | "revoke-expired-sessions"
   | "cleanup-search-history"
   | "cleanup-error-events"
-  | "tournament-scheduler";
+  | "tournament-scheduler"
+  | "reconcile-unconfirmed-withdrawals";
 
 const JOB_LABELS: Record<JobName, string> = {
   "cleanup-expired-coupons": "Mark expired coupons",
@@ -21,6 +22,7 @@ const JOB_LABELS: Record<JobName, string> = {
   "cleanup-search-history": "Prune old search history",
   "cleanup-error-events": "Purge resolved error events",
   "tournament-scheduler": "Tournament recovery & reconciliation",
+  "reconcile-unconfirmed-withdrawals": "Reconcile unconfirmed withdrawals",
 };
 
 type JobResult = {
@@ -48,16 +50,16 @@ async function runCleanupExpiredAnnouncements(): Promise<JobResult> {
 }
 
 async function runUpdateTournamentStatuses(): Promise<JobResult> {
-  const now = new Date();
-  const live = await prisma.tournament.updateMany({
-    where: { status: "UPCOMING", startTime: { lte: now } },
-    data: { status: "LIVE" },
-  });
-  const ended = await prisma.tournament.updateMany({
-    where: { status: "LIVE", endTime: { lt: now } },
-    data: { status: "ENDED" },
-  });
-  return { processed: live.count + ended.count, details: { live: live.count, ended: ended.count } };
+  return runTournamentSchedulerJob();
+}
+
+async function runReconcileUnconfirmedWithdrawals(): Promise<JobResult> {
+  const { reconcileAllUnconfirmedTransfers } = await import("./wallet");
+  const result = await reconcileAllUnconfirmedTransfers();
+  return {
+    processed: result.completed + result.refunded,
+    details: result as unknown as Record<string, unknown>,
+  };
 }
 
 async function runRevokeExpiredSessions(): Promise<JobResult> {
@@ -132,6 +134,7 @@ const JOB_RUNNERS: Record<JobName, () => Promise<JobResult>> = {
   "cleanup-search-history": runCleanupSearchHistory,
   "cleanup-error-events": runCleanupErrorEvents,
   "tournament-scheduler": runTournamentSchedulerJob,
+  "reconcile-unconfirmed-withdrawals": runReconcileUnconfirmedWithdrawals,
 };
 
 export function getJobList() {
@@ -193,10 +196,10 @@ export async function runScheduledJobs(): Promise<void> {
   const automation = await getCategorySettings("automation");
   if (!automation.enabled) return;
 
-  await runJob("update-tournament-statuses").catch(() => undefined);
   await runJob("cleanup-expired-coupons").catch(() => undefined);
   await runJob("cleanup-search-history").catch(() => undefined);
   await runJob("tournament-scheduler").catch(() => undefined);
+  await runJob("reconcile-unconfirmed-withdrawals").catch(() => undefined);
 }
 
 export async function listJobRuns(page: number, pageSize: number) {

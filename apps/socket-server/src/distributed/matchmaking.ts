@@ -48,8 +48,11 @@ export class SharedMatchmaking {
     }
     return { position: paired ? 0 : 1 };
   }
-  async leave(playerId: string) {
-    await prisma.matchmakingQueue.updateMany({ where: { userId: playerId, status: 'WAITING' }, data: { status: 'CANCELLED' } });
+  async leave(playerId: string, socketId?: string) {
+    await prisma.matchmakingQueue.updateMany({
+      where: { userId: playerId, status: 'WAITING', ...(socketId ? { socketId } : {}) },
+      data: { status: 'CANCELLED' },
+    });
     return { left: true };
   }
   async recover() {
@@ -64,6 +67,7 @@ export class SharedMatchmaking {
     if (group.some(entry => entry.settingsKey !== first.settingsKey)) throw new Error('Incompatible matchmaking settings');
     const settings = matchmakingJoinSchema.shape.settings.unwrap().parse(first.settings) as MatchSettings;
     let checkpoint = await store.load(id);
+    let newlyCreated = false;
     if (!checkpoint) {
       try {
         await this.coordinator.create(async () => {
@@ -72,20 +76,33 @@ export class SharedMatchmaking {
           const room = await this.framework.roomManager.createRoom({ gameId, hostId: first.userId, hostSocket: proxies[0]!,
             stake: first.entryFee, isPrivate: true, maxPlayers: group.length, settings });
           for (let i = 1; i < group.length; i++) await this.framework.roomManager.joinRoom({ roomId: room.id, playerId: group[i]!.userId, socket: proxies[i]! });
+          const oldIoName = room.ioName;
           this.framework.roomManager.unregisterRoom(room.id); room.id = id; room.ioName = `room:${id}`;
-          for (const proxy of proxies) await proxy.join(room.ioName);
+          for (const proxy of proxies) {
+            await proxy.leave(oldIoName);
+            await proxy.join(room.ioName);
+          }
           for (const p of room.players.values()) p.isReady = true;
           this.framework.roomManager.registerRoom(room);
           return room;
         });
+        newlyCreated = true;
       } catch (error) { if (!await store.load(id)) throw error; }
       checkpoint = await store.load(id);
     }
     if (!checkpoint || checkpoint.closed) return;
-    for (const player of group) this.framework.io.to(player.socketId!).emit('matchmaking:found', { roomId: id, code: checkpoint.code });
+    if (newlyCreated) {
+      for (const player of group) this.framework.io.to(player.socketId!).emit('matchmaking:found', { roomId: id, code: checkpoint.code });
+    }
     // Route starting through the current owner, including recovery of a provision interrupted before start.
     if ((checkpoint.snapshot as any).room.status === 'waiting') {
-      await this.coordinator.route({ event: 'room:start', roomId: id, playerId: first.userId, socketId: first.socketId!, user: first.user, payload: { roomId: id } });
+      try {
+        await this.coordinator.route({ event: 'room:start', roomId: id, playerId: first.userId, socketId: first.socketId!, user: first.user, payload: { roomId: id } });
+      } catch (error) {
+        // Expire the queue rows on terminal start failure so recover() doesn't spam retries every 2s.
+        await prisma.matchmakingQueue.updateMany({ where: { matchId: id, status: 'MATCHED' }, data: { status: 'CANCELLED', expiresAt: new Date() } }).catch(() => undefined);
+        throw error;
+      }
     }
     await prisma.matchmakingQueue.updateMany({ where: { matchId: id, status: 'MATCHED' }, data: { expiresAt: new Date() } });
   }

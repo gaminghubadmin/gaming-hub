@@ -143,7 +143,7 @@ export async function accountRoutes(app: FastifyInstance) {
           data: {
             bio: null, gender: null,
             phone: null, dateOfBirth: null, streetAddress: null, city: null,
-            state: null, postcode: null, passwordHash: null, twoFactorSecret: null,
+            state: null, postcode: null, passwordHash: null, twoFactorEnabled: false, twoFactorSecret: null,
             twoFactorSecretEncrypted: null, twoFactorSecretKeyVersion: null,
             totpEncryptedAt: null,
           },

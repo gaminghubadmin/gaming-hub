@@ -296,9 +296,16 @@ async function registerForTournamentAdmitted(userId: string, tournamentId: strin
         },
       });
 
-      // Clear any prior refund idempotency record so a re-registered player can cancel again cleanly
+      // Clear any prior refund idempotency records so a re-registered player can cancel or be refunded cleanly
       await tx.idempotencyRecord.deleteMany({
-        where: { key: IdempotencyService.tournamentRefundKey(tournamentId, userId) },
+        where: {
+          key: {
+            in: [
+              IdempotencyService.tournamentRefundKey(tournamentId, userId),
+              `REFUND:TOURNAMENT:${tournamentId}:${userId}`,
+            ],
+          },
+        },
       });
 
       const newCount = currentCount + 1;
@@ -407,44 +414,76 @@ export async function cancelRegistration(userId: string, tournamentId: string) {
     userId,
     referenceId: tournamentId,
     handler: async (tx) => {
-      await tx.tournamentPlayer.delete({ where: { id: entry.id } });
+      const lockedRows = await tx.$queryRaw<Array<{
+        id: string;
+        status: string;
+        title: string;
+        entryFee: number;
+        maxPlayers: number;
+        registrationStartsAt: Date | null;
+        registrationEndsAt: Date | null;
+      }>>`SELECT "id", "status", "title", "entryFee", "maxPlayers", "registrationStartsAt", "registrationEndsAt" FROM "Tournament" WHERE "id" = ${tournamentId} FOR UPDATE`;
+      const lockedTournament = lockedRows[0];
+      if (!lockedTournament) throw new AppError("NOT_FOUND", "Tournament not found", 404);
+      if (!acceptedStatuses.includes(lockedTournament.status)) {
+        throw new AppError("TOURNAMENT_STARTED", "Cannot cancel after the tournament starts", 400);
+      }
+
+      const currentEntry = await tx.tournamentPlayer.findUnique({
+        where: { tournamentId_userId: { tournamentId, userId } },
+      });
+      if (!currentEntry) throw new AppError("NOT_FOUND", "Registration not found", 404);
+
+      await tx.tournamentPlayer.delete({ where: { id: currentEntry.id } });
 
       // Clear prior registration idempotency record so the player can re-register if they change their mind
       await tx.idempotencyRecord.deleteMany({
         where: { key: IdempotencyService.tournamentEntryKey(tournamentId, userId) },
       });
 
-      if (tournament.entryFee > 0) {
+      if (lockedTournament.entryFee > 0) {
         const tournamentSettings = await getCategorySettings("tournament");
         if (tournamentSettings.refundOnCancel) {
-          const debitTx = await tx.transaction.findFirst({
-            where: {
+          const [debits, credits] = await Promise.all([
+            tx.transaction.findMany({
+              where: {
+                userId,
+                referenceId: lockedTournament.id,
+                referenceType: "TOURNAMENT_ENTRY",
+                type: "DEBIT",
+              },
+              orderBy: { createdAt: "desc" },
+            }),
+            tx.transaction.findMany({
+              where: {
+                userId,
+                referenceId: lockedTournament.id,
+                referenceType: "TOURNAMENT_ENTRY",
+                type: "CREDIT",
+              },
+            }),
+          ]);
+          const debitTx = debits[0];
+          if (debitTx && debits.length > credits.length) {
+            await WalletTransactionService.createTournamentRefund(tx, {
               userId,
-              referenceId: tournament.id,
-              referenceType: "TOURNAMENT_ENTRY",
-              type: "DEBIT",
-            },
-            orderBy: { createdAt: "desc" },
-          });
-          const originalTransactionId = debitTx?.id ?? `tournament-entry-${tournament.id}-${userId}`;
-          await WalletTransactionService.createTournamentRefund(tx, {
-            userId,
-            tournamentId: tournament.id,
-            tournamentTitle: tournament.title,
-            refundAmount: tournament.entryFee,
-            originalTransactionId,
-            reason: "player_cancelled_registration",
-          });
+              tournamentId: lockedTournament.id,
+              tournamentTitle: lockedTournament.title,
+              refundAmount: debitTx.amount,
+              originalTransactionId: debitTx.id,
+              reason: "player_cancelled_registration",
+            });
+          }
         }
       }
 
       // If tournament was full and closed due to capacity, reopen registration
       const remainingCount = await tx.tournamentPlayer.count({ where: { tournamentId } });
       const now = new Date();
-      const isWithinWindow = (!tournament.registrationStartsAt || now >= tournament.registrationStartsAt) &&
-                            (!tournament.registrationEndsAt || now <= tournament.registrationEndsAt);
+      const isWithinWindow = (!lockedTournament.registrationStartsAt || now >= lockedTournament.registrationStartsAt) &&
+                            (!lockedTournament.registrationEndsAt || now <= lockedTournament.registrationEndsAt);
 
-      if (tournament.status === "REGISTRATION_CLOSED" && remainingCount < tournament.maxPlayers && isWithinWindow) {
+      if (lockedTournament.status === "REGISTRATION_CLOSED" && remainingCount < lockedTournament.maxPlayers && isWithinWindow) {
         await tx.tournament.update({
           where: { id: tournamentId },
           data: { status: "REGISTRATION_OPEN" },

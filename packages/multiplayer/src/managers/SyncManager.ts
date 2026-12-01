@@ -297,6 +297,11 @@ export class SyncManager {
   startPingMonitoring(playerId: PlayerId, socket: Socket): void {
     // Clear existing interval
     this.stopPingMonitoring(playerId);
+
+    // Skip ping monitoring for distributed remote socket proxies (BroadcastOperator does not support ack callbacks)
+    if ((socket as unknown as { __isRemoteProxy?: boolean }).__isRemoteProxy) {
+      return;
+    }
     
     let lastPingTime = Date.now();
     

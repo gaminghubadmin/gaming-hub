@@ -351,6 +351,7 @@ export class MatchmakingManager {
       this.framework.error("Failed to create matchmaking room", error);
       
       for (const entry of group) {
+        if (!entry.socket.connected) continue;
         bucket.entries.push(entry);
         this.playerQueueMap.set(entry.playerId, bucket.key);
       }
@@ -406,7 +407,7 @@ export class MatchmakingManager {
     } catch (error) {
       // Never leave a half-created matchmaking room behind: close it so the
       // players' sockets are released and the room doesn't leak in "waiting".
-      this.framework.roomManager.closeRoom(room.id, "matchmaking_failed");
+      await this.framework.roomManager.closeRoom(room.id, "matchmaking_failed").catch(() => undefined);
       throw error;
     }
   }
