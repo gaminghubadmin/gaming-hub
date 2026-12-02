@@ -23,7 +23,7 @@ export function AdminRoute() {
   }
 
   if (isMfaRequired) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/2fa" replace />;
   }
 
   if (!user && !session) {

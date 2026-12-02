@@ -78,13 +78,18 @@ export async function tournamentsRoutes(app: FastifyInstance) {
   app.get("/api/tournaments", { preHandler: authenticate }, async (request) => {
     const q = queryParams(request);
     const { page, pageSize } = clampPagination(queryString(q.page), queryString(q.pageSize));
-    const status = queryString(q.status) as "UPCOMING" | "LIVE" | "ENDED" | "REGISTRATION_OPEN" | "IN_PROGRESS" | undefined;
+    const validStatuses = new Set(["UPCOMING", "LIVE", "ENDED", "CANCELLED", "DRAFT", "REGISTRATION_OPEN", "REGISTRATION_CLOSED", "STARTING", "IN_PROGRESS", "COMPLETED", "SETTLING", "SETTLED", "PAUSED"]);
+    const rawStatus = queryString(q.status) || undefined;
+    if (rawStatus && !validStatuses.has(rawStatus)) {
+      throw new AppError("VALIDATION_ERROR", "Invalid tournament status filter", 400);
+    }
+    const status = rawStatus as any;
     const gameId = queryString(q.gameId) || undefined;
     const tier = queryString(q.tier) || undefined;
     if (gameId && !isGameId(gameId)) {
       throw new AppError("VALIDATION_ERROR", "Unknown game", 400);
     }
-    return listTournaments(page, pageSize, status as any, gameId, tier);
+    return listTournaments(page, pageSize, status, gameId, tier);
   });
 
   /** Full tournament detail including player list */
@@ -251,7 +256,13 @@ export async function tournamentsRoutes(app: FastifyInstance) {
 
   /** Get player's tournament career statistics profile */
   app.get("/api/tournaments/players/:userId/career", { preHandler: authenticate }, async (request) => {
+    const viewer = requireUser(request);
     const { userId } = routeParams(request);
+    const { getProfileAccess } = await import("../services/privacyService");
+    const access = await getProfileAccess(userId, viewer.id, viewer.role === "ADMIN");
+    if (!access.allowed || !access.showStats) {
+      throw new AppError("FORBIDDEN", "This player's tournament statistics are private", 403);
+    }
     const { TournamentLeaderboardService } = await import("../services/tournamentLeaderboardService");
     return TournamentLeaderboardService.getPlayerCareerStats(userId);
   });

@@ -774,6 +774,7 @@ async function main(): Promise<void> {
     // Universal Match Room Handlers
     socket.on("match:join" as any, (payload: { matchId: string; roomId?: string }, ack: any) =>
       void guard(ack, async () => {
+        await assertFeatureEnabled("games.enabled", "Games");
         const matchId = String(payload?.matchId || "").trim();
         const roomId = String(payload?.roomId || matchId).trim();
         if (!roomId && !matchId) throw new AppError("VALIDATION_ERROR", "matchId or roomId is required");
